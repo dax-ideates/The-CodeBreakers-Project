@@ -54,11 +54,14 @@ def extract_pdf(file_path):
 def chunk_text(text, chunk_size=100, overlap=20):
     chunks = []
     words = text.split()                #words is a list
+    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+        raise ValueError("Invalid chunk size or overlap")
+    
     step = chunk_size - overlap
 
     for i in range(0,len(words),step):
         chunks.append(" ".join(words[i:i+chunk_size]))
-        if(i+chunk_size>len(words)):
+        if(i+chunk_size>=len(words)):
             break
     
     return chunks
@@ -67,14 +70,14 @@ def create_chunks(pages, chunk_size=100, overlap=20):
     all_chunks = []
 
     for page in pages:
-        page_chunks = chunk_text(page.get("text", ""), 100, 20)
+        page_chunks = chunk_text(page.get("text", ""), chunk_size, overlap)
 
         for index, chunk in enumerate(page_chunks):
             all_chunks.append({
                 "source": page.get("source", ""),
                 "page": page.get("page", 1),
                 "text": chunk,
-                "chunk-index": index
+                "chunk_index": index
             })
 
     return all_chunks
