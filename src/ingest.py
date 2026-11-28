@@ -17,7 +17,7 @@ def extract_pdf(file_path):
         print("Error: Unsupported file format")
         return []
 
-    pages = []
+    pages = []                                              #pages is a list, of dictionaries
 
     try:
         with pymupdf.open(file_path) as doc:
@@ -51,8 +51,41 @@ def extract_pdf(file_path):
 
     return pages
 
+def chunk_text(text, chunk_size=100, overlap=20):
+    chunks = []
+    words = text.split()                #words is a list
+    step = chunk_size - overlap
 
+    for i in range(0,len(words),step):
+        chunks.append(" ".join(words[i:i+chunk_size]))
+        if(i+chunk_size>len(words)):
+            break
+    
+    return chunks
+
+def create_chunks(pages, chunk_size=100, overlap=20):
+    all_chunks = []
+
+    for page in pages:
+        page_chunks = chunk_text(page.get("text", ""), 100, 20)
+
+        for index, chunk in enumerate(page_chunks):
+            all_chunks.append({
+                "source": page.get("source", ""),
+                "page": page.get("page", 1),
+                "text": chunk,
+                "chunk-index": index
+            })
+
+    return all_chunks
 
 if __name__ == "__main__":
     pages = extract_pdf(file_path)
-    print(pages)
+    chunks = create_chunks(pages)
+
+    print("Total pages:", len(pages))
+    print("Total chunks:", len(chunks))
+
+    for chunk in chunks:
+        print(chunk)
+        print("-" * 50)
