@@ -1,5 +1,8 @@
 import os
 from dotenv import load_dotenv
+from ingest import extract_pdf, create_chunks, file_path
+import chromadb
+from pathlib import Path
 
 load_dotenv()
 hf_token = os.getenv("HF_TOKEN")
@@ -15,17 +18,52 @@ model = SentenceTransformer(
 )
 model.half()
 
-sentences = [
-    "The landlord must return the security deposit.",
-    "The tenant should get their money back.",
-    "The electricity bill has not been paid."
-]
+ROOT = Path(__file__).resolve().parent.parent
 
+client = chromadb.PersistentClient(                     #creates or opens a database on the disk
+    path=str(ROOT / "data" / "chroma")
+)
 
-vectors = model.encode(sentences)
+collection = client.get_or_create_collection(
+    name="legal_documents",
+    embedding_function=None,
+    configuration={"hnsw": {"space": "cosine"}}          #using the cos function. hnsw is that algorithm of tracing points until we get the closest points, or cos highest
+)
 
-print(vectors.shape)        #prints the Dimensions of the array
+def generate_embeddings(chunks):
+    texts=[]
+    
+    for chunk in chunks:
+        texts.append(chunk.get("text"))
+    
+    vectors=model.encode(texts)
+    return vectors                              #.encode returns a numpy array
 
-similarities = model.similarity(vectors, vectors)
+def store_chunks(chunks, vectors):
+    ids = []
+    documents = []
+    metadatas = []
 
-print(similarities)
+    for chunk in chunks:
+        uid = f"{chunk['source']}_p{chunk['page']}_c{chunk['chunk_index']}"
+        ids.append(uid)
+        documents.append(chunk["text"])
+        metadatas.append({
+            "source": chunk["source"],
+            "page": chunk["page"],
+            "chunk_index": chunk["chunk_index"]
+        })
+    collection.upsert(
+        ids=ids,
+        documents=documents,
+        metadatas=metadatas,
+        embeddings=vectors.tolist()
+    )
+    return None
+
+if(__name__ == "__main__"):
+    pages = extract_pdf(file_path)
+    chunks = create_chunks(pages) 
+    vectors = generate_embeddings(chunks)
+
+    print(vectors.shape)
