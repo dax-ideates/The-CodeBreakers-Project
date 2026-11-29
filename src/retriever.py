@@ -1,5 +1,5 @@
 from store import model, collection     #store is that store.py
-
+from rank_bm25 import BM25Okapi
 
 def semantic_search(question, top_k=5):
 
@@ -25,6 +25,27 @@ def semantic_search(question, top_k=5):
 
     return formatted_results                     
 
+def keyword_search(query, top_k=5):
+    res_dic=collection.get()
+    documents= res_dic["documents"]
+    tokenized_docs = [
+    doc.lower().split() for doc in documents
+    ]
+
+    bm25 = BM25Okapi(tokenized_docs)
+    scores=bm25.get_scores(query.lower().split())
+
+    sorted_indices = scores.argsort()[::-1]
+    bm_results = []
+    for i in sorted_indices[:top_k]:
+        bm_results.append({
+            "id": res_dic["ids"][i],
+            "text": res_dic["documents"][i],
+            "metadata": res_dic["metadatas"][i],
+            "score": scores[i]
+        })
+
+    return bm_results
 
 
 if __name__ == "__main__":
