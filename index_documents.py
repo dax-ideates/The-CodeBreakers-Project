@@ -1,6 +1,6 @@
 from pathlib import Path
 from src.ingest import extract_pdf, create_chunks
-from src.store import generate_embeddings, store_chunk, collection
+from src.store import generate_embeddings, store_chunks, collection
 
 file_path = Path("data/laws/sample.pdf")
 
@@ -13,6 +13,6 @@ vectors = generate_embeddings(chunks)
 
 print("Embedding shape:", vectors.shape)
 
-store_chunk(chunks, vectors)
+store_chunks(chunks, vectors)
 
 print("Total stored chunks:", collection.count())

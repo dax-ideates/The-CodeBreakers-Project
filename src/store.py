@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from ingest import extract_pdf, create_chunks, file_path
+from .ingest import extract_pdf, create_chunks, file_path
 import chromadb
 from pathlib import Path
 
