@@ -1,5 +1,8 @@
 from store import model, collection     #store is that store.py
+from rank_bm25 import BM25Okapi
+from sentence_transformers import CrossEncoder
 
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")
 
 def semantic_search(question, top_k=5):
 
@@ -21,9 +24,90 @@ def semantic_search(question, top_k=5):
             }
         )
      
+    return formatted_results                    #BONUS: CHROMADB alr gives you ranked results                     
 
+def keyword_search(query, top_k=5):
+    res_dic=collection.get()
+    documents= res_dic["documents"]
+    tokenized_docs = [
+    doc.lower().split() for doc in documents
+    ]
 
-    return formatted_results                     
+    bm25 = BM25Okapi(tokenized_docs)
+    scores=bm25.get_scores(query.lower().split())
+
+    sorted_indices = scores.argsort()[::-1]
+    bm_results = []
+    for i in sorted_indices[:top_k]:
+        bm_results.append({
+            "id": res_dic["ids"][i],
+            "text": res_dic["documents"][i],
+            "metadata": res_dic["metadatas"][i],
+            "score": scores[i]
+        })
+
+    return bm_results
+
+def hybrid_search(query, top_k=5, k=60):
+    semantic_results = semantic_search(query, top_k=20)
+    bm25_results = keyword_search(query, top_k=20)
+
+    rrf_scores = {}
+    chunk_data = {}
+    hybrid_results=[]
+    for rank, chunk in enumerate(semantic_results, start=1):
+        chunk_id=chunk["id"]
+        contribution = 1/ (k+rank)
+        chunk_data[chunk_id]=chunk
+        rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + contribution
+    
+    for rank, chunk in enumerate(bm25_results, start=1):
+        chunk_id = chunk["id"]
+        contribution = 1 / (k + rank)
+        chunk_data[chunk_id]=chunk
+        rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + contribution       #this line actually, if chunkA came in both results, say rank1 in Sem, rank3 in bm, this cmd will directly add those, cuz Duplicate chunks are automatically merged because dictionary keys are unique
+
+    sorted_ids = sorted(        #sorted_ids is list of IDs, jiske andar keys are in descending order of their value (rrf scores), meaning the rank 1 is on the top
+    rrf_scores,
+    key=rrf_scores.get,
+    reverse=True
+    )
+
+    for chunk_id in sorted_ids[:top_k]:
+        chunk = chunk_data[chunk_id]
+        
+        hybrid_results.append({
+                "id":chunk_id,
+                "text": chunk["text"],
+                "metadata":chunk["metadata"],
+                "rrf_score":rrf_scores[chunk_id]
+                })
+    return hybrid_results
+
+def reranked_search(query, top_k=5):
+    if not candidates:
+        return []
+    candidates = hybrid_search(query, top_k=15)             #this is a fucking list of dicts
+    idk = []
+    for candidate in candidates:
+        idk.append((query,candidate["text"]))
+
+    scores=model.predict(idk)                       #a list
+    sorted_ranks = scores.argsort()[::-1]           #NOT the OG LIST LMAO. ARGSORT RETURNS INDICES ka list. like [1,1.2,1.1] will give [1,2,0]
+    reranked_results=[]
+    for index in sorted_ranks[:top_k]:                          #iterate thru the reranked order to create correct dicts
+        candidate = candidates[index]
+        reranked_results.append({
+            "id": candidate["id"],
+            "text":candidate["text"] ,
+            "metadata": candidate["metadata"],
+            "rrf_score": candidate["rrf_score"],
+            "rerank_score": float(scores[index])
+        })
+    return reranked_results
+
+    
+
 
 
 
