@@ -31,7 +31,7 @@ TEST_QUERIES = [
 
 def test_keyword_search():
     # Replace collection.get with our sample dictionary during the test
-    with patch("search.collection.get", return_value=SAMPLE_COLLECTION):
+    with patch("src.retriever.collection.get", return_value=SAMPLE_COLLECTION):
         for query, description in TEST_QUERIES:
             print(f"\nQuery: '{query}' ({description})")
             results = keyword_search(query, top_k=3)
