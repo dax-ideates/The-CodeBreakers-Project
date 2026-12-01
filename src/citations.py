@@ -3,7 +3,7 @@ def extract_citations(answer):
     
     matches = re.findall(r"\[(S\d+)\]", answer)
     unique_matches = list(dict.fromkeys(matches))
-    return unique_matches.update(matches)
+    return unique_matches
 
 
 def validate_citations(answer, citation_map ):
