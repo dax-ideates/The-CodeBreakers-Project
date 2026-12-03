@@ -181,3 +181,7 @@ cython_debug/
 .cursorindexingignore
 .env
 .venv/
+# Local ClearClause data
+/data/conversations/
+/data/uploads/
+/data/chroma/

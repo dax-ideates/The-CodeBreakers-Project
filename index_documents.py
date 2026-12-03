@@ -1,18 +1,14 @@
-from pathlib import Path
-from src.ingest import extract_pdf, create_chunks
-from src.store import generate_embeddings, store_chunks, collection
+"""Index a PDF so it can be selected in a ClearClause conversation."""
 
-file_path = Path("data/laws/sample.pdf")
+import argparse
 
-pages = extract_pdf(file_path)
-chunks = create_chunks(pages)
+from src.ingest import file_path
+from src.pipeline import document_id_for_pdf, index_document
 
-print("Total chunks:", len(chunks))
 
-vectors = generate_embeddings(chunks)
-
-print("Embedding shape:", vectors.shape)
-
-store_chunks(chunks, vectors)
-
-print("Total stored chunks:", collection.count())
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf", nargs="?", default=file_path)
+    args = parser.parse_args()
+    count = index_document(args.pdf)
+    print(f"Indexed {count} chunks. Document ID: {document_id_for_pdf(args.pdf)}")

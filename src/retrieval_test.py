@@ -1,11 +1,12 @@
 import argparse
 import sys
 
-from src.retriever import ( hybrid_search, keyword_search, reranked_search, semantic_search )
-from .store import collection
 
 
 def main():
+    from .retriever import hybrid_search, keyword_search, reranked_search, semantic_search
+    from .store import collection
+
     sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="Smoke-test all four retrieval methods.")
     parser.add_argument("query", nargs="?", help="Question about the indexed PDF")
@@ -41,11 +42,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-from src.context_builder import build_context
-query="does the employer having more than twenty employees apply for registeration?"
-results = reranked_search(query, top_k=5)
-context_data = build_context(results)
-
-print(context_data["context"])
-print(context_data["citations"])
-print("Total characters:", len(context_data["context"]))
