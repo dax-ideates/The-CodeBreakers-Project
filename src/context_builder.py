@@ -1,39 +1,37 @@
-def build_context(results, max_chars=12000):
+from xml.sax.saxutils import escape
 
-    context_string = ""
-    citation_map = {}
-    char_counter = 0
+
+def build_context(results, max_chars=12000):
+    """Render complete evidence blocks and map their labels to source locations."""
+    blocks = []
+    citations = {}
     seen_ids = set()
+    remaining = max_chars
 
     for chunk in results:
-
-        if chunk["id"] in seen_ids:
+        chunk_id = chunk["id"]
+        if chunk_id in seen_ids:
             continue
-
-        citation_id = f"S{len(citation_map) + 1}"
-
+        metadata = chunk["metadata"]
+        label = f"S{len(citations) + 1}"
         block = (
-            f"[{citation_id}]\n"
-            f"Source: {chunk['metadata']['source']}\n"
-            f"Page: {chunk['metadata']['page']}\n"
+            f"[{label}]\n"
+            f"Source: {metadata['source']}\n"
+            f"Page: {metadata['page']}\n"
             f"Text: {chunk['text']}\n\n"
         )
-
-        char_counter += len(block)
-
-        if char_counter > max_chars:
-            break
-
-        citation_map[citation_id] = {
-            "source": chunk["metadata"]["source"],
-            "page": chunk["metadata"]["page"],
-            "chunk_id": chunk["id"]
+        cost = len(escape(block))
+        if cost > remaining:
+            continue
+        remaining -= cost
+        citations[label] = {
+            "source": metadata["source"],
+            "page": metadata["page"],
+            "chunk_id": chunk_id,
         }
+        if "document_id" in metadata:
+            citations[label]["document_id"] = metadata["document_id"]
+        blocks.append(block)
+        seen_ids.add(chunk_id)
 
-        context_string += block
-        seen_ids.add(chunk["id"])
-
-    return {
-        "context": context_string,
-        "citations": citation_map
-    }
+    return {"context": "".join(blocks), "citations": citations}

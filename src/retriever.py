@@ -4,7 +4,11 @@ from sentence_transformers import CrossEncoder
 
 reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")
 
-def semantic_search(question, top_k=5):
+def _document_filter(document_id):
+    return {"document_id": document_id} if document_id is not None else None
+
+
+def semantic_search(question, top_k=5, *, document_id=None):
     if top_k <= 0 or collection.count() == 0:
         return []
 
@@ -12,6 +16,7 @@ def semantic_search(question, top_k=5):
 
     results = collection.query(                         #collection.query searches the database from chromaDB
         query_embeddings=[query_vector.tolist()],           #ChromaDB supports searching multiple questions simultaneously.
+        where=_document_filter(document_id),
         n_results=min(top_k, collection.count())                                      #results is a dict, sent from chromaDB
     )
     formatted_results=[]
@@ -28,8 +33,10 @@ def semantic_search(question, top_k=5):
 
     return formatted_results                    #BONUS: CHROMADB alr gives you ranked results
 
-def keyword_search(query, top_k=5):
-    res_dic=collection.get()
+def keyword_search(query, top_k=5, *, document_id=None):
+    if top_k <= 0:
+        return []
+    res_dic = collection.get(where=_document_filter(document_id))
     documents= res_dic["documents"]
     if not documents:
         return []
@@ -52,9 +59,9 @@ def keyword_search(query, top_k=5):
 
     return bm_results
 
-def hybrid_search(query, top_k=5, k=60):
-    semantic_results = semantic_search(query, top_k=20)
-    bm25_results = keyword_search(query, top_k=20)
+def hybrid_search(query, top_k=5, k=60, *, document_id=None):
+    semantic_results = semantic_search(query, top_k=20, document_id=document_id)
+    bm25_results = keyword_search(query, top_k=20, document_id=document_id)
 
     rrf_scores = {}
     chunk_data = {}
@@ -88,8 +95,8 @@ def hybrid_search(query, top_k=5, k=60):
                 })
     return hybrid_results
 
-def reranked_search(query, top_k=5):
-    candidates = hybrid_search(query, top_k=15)             #this is a fucking list of dicts
+def reranked_search(query, top_k=5, *, document_id=None):
+    candidates = hybrid_search(query, top_k=max(15, top_k), document_id=document_id)
     if not candidates:
         return []
     idk = []

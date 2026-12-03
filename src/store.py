@@ -4,7 +4,8 @@ from .ingest import extract_pdf, create_chunks, file_path
 import chromadb
 from pathlib import Path
 
-load_dotenv()
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
 hf_token = os.getenv("HF_TOKEN")
 if not hf_token:
     raise ValueError("HF_TOKEN was not found. Check your .env file name and location.")
@@ -17,8 +18,6 @@ model = SentenceTransformer(
     device="cpu",
 )
 model.half()
-
-ROOT = Path(__file__).resolve().parent.parent
 
 client = chromadb.PersistentClient(                     #creates or opens a database on the disk
     path=str(ROOT / "data" / "chroma")
@@ -39,13 +38,15 @@ def generate_embeddings(chunks):
     vectors=model.encode(texts)
     return vectors                              #.encode returns a numpy array
 
-def store_chunks(chunks, vectors):
+def store_chunks(chunks, vectors, *, document_id=None):
     ids = []
     documents = []
     metadatas = []
 
     for chunk in chunks:
         uid = f"{chunk['source']}_p{chunk['page']}_c{chunk['chunk_index']}"
+        if document_id is not None:
+            uid = f"{document_id}:p{chunk['page']}:c{chunk['chunk_index']}"
         ids.append(uid)
         documents.append(chunk["text"])
         metadatas.append({
@@ -53,6 +54,8 @@ def store_chunks(chunks, vectors):
             "page": chunk["page"],
             "chunk_index": chunk["chunk_index"]
         })
+        if document_id is not None:
+            metadatas[-1]["document_id"] = document_id
     collection.upsert(
         ids=ids,
         documents=documents,
