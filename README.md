@@ -64,7 +64,12 @@ turn replays without a second Gemini call. HistoryWriteError exposes the
 generated result and pending_messages for a trusted caller to retry saving.
 A response lost before persistence may need to be generated again.
 
-## Local history and future API integration
+## Local frontend
+
+The React frontend uses the `/upload` and `/chat` routes in `src/api.py`.
+See the [frontend setup](Frontend/README.md) for the two local startup commands.
+
+## Local history and API integration
 
 The default data/conversations directory contains one UTF-8 JSON file per
 conversation. CLEARCLAUSE_HISTORY_DIR can select an absolute directory or a

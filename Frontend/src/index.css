@@ -1,0 +1,141 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f7f4ec;
+    color: #0f172a;
+    color-scheme: light;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark {
+    background-color: #07161e;
+    color: #f1f5f9;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .layout {
+    @apply mx-auto w-full max-w-6xl px-5 sm:px-8;
+  }
+
+  .site-header {
+    @apply sticky top-0 z-10 border-b border-stone-300/70 bg-[#faf8f1]/90 backdrop-blur dark:border-teal-200/15 dark:bg-[#0b222c]/95;
+  }
+
+  .brand {
+    @apply inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight;
+  }
+
+  .brand-mark {
+    @apply grid size-9 place-items-center rounded-xl bg-[#0f3d4c] text-white dark:bg-[#ead5a9] dark:text-[#0f313e];
+  }
+
+  .theme-button {
+    @apply grid size-9 cursor-pointer place-items-center rounded-full border border-stone-300 dark:border-teal-200/25;
+  }
+
+  .hero {
+    @apply grid overflow-hidden rounded-3xl border border-stone-300/70 bg-[#fbf8ef] md:grid-cols-[1.05fr_1fr] dark:border-teal-200/15 dark:bg-[#102a35];
+  }
+
+  .hero-copy {
+    @apply flex flex-col justify-center p-6 sm:p-10 lg:p-14;
+  }
+
+  .hero-image {
+    @apply h-56 w-full object-cover md:h-full md:min-h-90;
+  }
+
+  .panel {
+    @apply scroll-mt-24 rounded-2xl border border-stone-300/75 bg-white/90 dark:border-teal-200/15 dark:bg-[#0c222c]/95;
+  }
+
+  .text-muted {
+    @apply text-slate-600 dark:text-slate-300;
+  }
+
+  .primary-button {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0f3d4c] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#165466] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#ead5a9] dark:text-[#102831] dark:hover:bg-[#f3dfb6];
+  }
+
+  .drop-zone {
+    @apply flex w-full cursor-pointer flex-col items-center gap-3 rounded-xl border-2 border-dashed border-[#779a9b] bg-[#f0f5f2] p-6 text-center text-[#143f4b] hover:bg-[#e1eeea] disabled:cursor-not-allowed disabled:opacity-60 dark:border-[#63888c] dark:bg-[#102f39] dark:text-[#f0dfbc] dark:hover:bg-[#163c48];
+  }
+
+  .drop-zone-active {
+    @apply border-solid bg-[#e1eeea] dark:bg-[#163c48];
+  }
+
+  .feedback-error {
+    @apply rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/60 dark:text-red-100;
+  }
+
+  .field {
+    @apply rounded-lg border border-stone-300 bg-stone-50 text-sm dark:border-teal-200/25 dark:bg-[#081922];
+  }
+
+  .prompt-button {
+    @apply cursor-pointer rounded-lg bg-[#edf4f1] px-3 py-2 text-left text-sm font-semibold text-[#143f4b] hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#143641] dark:text-[#efdcba];
+  }
+
+  .answer-card {
+    @apply overflow-hidden rounded-xl border border-stone-200 bg-[#fbfaf5] p-4 text-sm leading-relaxed dark:border-teal-200/15 dark:bg-[#091d26];
+  }
+
+  .answer-markdown {
+    @apply wrap-break-word [&_a]:font-semibold [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_pre]:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto [&_td]:border [&_td]:border-stone-400/40 [&_td]:px-2 [&_th]:border [&_th]:border-stone-400/40 [&_th]:px-2 [&_ul]:list-disc [&_ul]:pl-6 [&>*+*]:mt-2;
+  }
+
+  .user-message {
+    @apply ml-auto w-fit max-w-full wrap-break-word rounded-xl bg-[#eaf2ef] px-4 py-3 text-sm font-semibold dark:bg-[#163745];
+  }
+
+  .source-row {
+    @apply flex scroll-mt-24 gap-2 rounded-md px-2 py-1 text-sm target:bg-[#e1eeea] dark:target:bg-[#164452];
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+  html,
+  html.dark,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
+  }
+}
