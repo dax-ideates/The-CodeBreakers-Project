@@ -3,21 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KirayaSetu — Indian Rental Agreement & Tenancy Law Reader</title>
-    <meta name="description" content="Plain-language rental agreement clause reader and statutory analyzer in English, Hindi, and Marathi under the Model Tenancy Act, Maharashtra Rent Control Act, and Indian Constitution." />
-    <meta property="og:title" content="KirayaSetu — Indian Rental Agreement & Tenancy Law Reader" />
-    <meta property="og:description" content="Upload rental or leave-and-license agreements in English, Hindi, or Marathi for plain-language clause summaries under Indian tenancy laws." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="description" content="Read your agreements with ClearClause. Upload a PDF and ask questions with source citations." />
+    <title>ClearClause · Agreement reader</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script>
       try {
-        if (localStorage.getItem('kirayasetu-theme') === 'dark') {
-          document.documentElement.classList.add('dark');
-        }
-      } catch (e) {}
+        document.documentElement.classList.toggle('dark', localStorage.getItem('clearclause-theme') === 'dark');
+      } catch {}
     </script>
   </head>
   <body>
@@ -25,4 +19,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
