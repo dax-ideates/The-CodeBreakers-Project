@@ -1,0 +1,173 @@
+from fastapi import FastAPI
+from fastapi import HTTPException
+from typing import Optional
+from src.LLM import chat_turn
+from fastapi import UploadFile, File
+from pathlib import Path
+from uuid import uuid4
+from fastapi.middleware.cors import CORSMiddleware
+
+from src.LLM import (
+    LLMError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+    LLMConfigurationError,
+    LLMConnectionError
+)
+
+from src.conversations import HistoryError, HistoryAccessError
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+from src.pipeline import document_id_for_pdf, index_document
+from src.conversations import create_conversation
+
+UPLOAD_DIR = Path(__file__).resolve().parent.parent / "data" / "uploads"
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(
+    title="ClearClause API",
+    description="AI-powered legal document assistant",
+    version="1.0.0"
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000"
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
+
+from pydantic import BaseModel, Field, field_validator
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    document_id: str = Field(min_length=1)
+    language: str = Field(default="English", min_length=1)
+    conversation_id: Optional[str] = None
+
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value):
+        if not value.strip():
+            raise ValueError("Question cannot be blank")
+        return value.strip()
+
+    @field_validator("document_id")
+    @classmethod
+    def validate_doc(cls, value):
+        if not value.strip():
+            raise ValueError("Doc_id cannot be blank")
+        return value.strip()
+    @field_validator("language", mode="before")
+    @classmethod
+    def validate_language(cls, value):
+        if not value.strip():
+            return "English"
+        return value.strip()
+
+
+@app.get("/")
+def root():
+    return {"message": "Welcome to ClearClause API"}
+
+@app.get("/health")
+def health_check():
+    return {"status": "alive and kicking!"}
+
+   
+@app.post("/chat")
+def chat(request: ChatRequest):
+
+    try:
+        result = chat_turn(
+            question=request.question,
+            conversation_id=request.conversation_id,
+            document_id=request.document_id,
+            language=request.language
+        )
+
+        return result
+
+    except HistoryAccessError:
+        raise HTTPException(403, "Conversation access denied")
+
+    except FileNotFoundError:
+        raise HTTPException(404, "Required resource not found")
+
+    except ValueError:
+        raise HTTPException(400, "Invalid request parameters")
+
+    except LLMRateLimitError:
+        raise HTTPException(503, "AI service quota exceeded")
+
+    except LLMTimeoutError:
+        raise HTTPException(504, "AI response timed out")
+
+    except LLMConnectionError:
+        raise HTTPException(503, "AI service unavailable")
+
+    except LLMConfigurationError:
+        logger.exception("LLM configuration failure")
+        raise HTTPException(500, "AI service configuration error")
+
+    except LLMError:
+        raise HTTPException(502, "AI failed to generate a response")
+
+    except HistoryError:
+        raise HTTPException(500, "Conversation storage error")
+
+    except Exception:
+        logger.exception("Unexpected chat failure")
+        raise HTTPException(500, "Unexpected server error")
+    
+@app.post("/upload")
+def upload_document(file: UploadFile = File(...)):
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are supported"
+        )
+
+    contents = file.file.read(20 * 1024 * 1024 + 1)
+
+    if len(contents) > 20 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="PDF exceeds 20 MB limit"
+        )
+
+    if not contents.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid PDF file"
+        )
+
+    path = UPLOAD_DIR / f"{uuid4()}.pdf"
+
+    path.write_bytes(contents)
+
+    document_id = document_id_for_pdf(path)
+
+    chunk_count = index_document(path)
+
+    conversation_id = create_conversation(document_id)
+
+    return {
+        "filename": file.filename,
+        "document_id": document_id,
+        "conversation_id": conversation_id,
+        "chunk_count": chunk_count,
+        "status": "indexed"
+    }
