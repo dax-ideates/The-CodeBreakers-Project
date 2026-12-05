@@ -12,6 +12,8 @@ export interface AtlasNode {
   label: string;
   category: string;
   description: string;
+  takeaway: string | null;
+  details: { question: string; answer: string; citations: AtlasSource[] }[];
   parent_id: string | null;
   clause: string | null;
   expansion: 'available' | 'complete' | 'exhausted';
@@ -30,7 +32,7 @@ export interface AtlasEdge {
 export interface AtlasGraph {
   document_id: string;
   root_id: string;
-  verification?: 'full' | 'partial' | 'excerpts';
+  verification?: 'full' | 'partial';
   nodes: AtlasNode[];
   edges: AtlasEdge[];
   timeline: {

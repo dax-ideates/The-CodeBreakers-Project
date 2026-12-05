@@ -1,5 +1,6 @@
 """Structured provider and API contracts for ClearClause Atlas."""
 
+import re
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
 
@@ -65,14 +66,31 @@ class Supported(Contract, Generic[Evidence]):
     citations: list[Evidence] = Field(min_length=1, max_length=2)
 
 
+class TopicDetail(Supported[Evidence]):
+    question: Label
+    answer: Summary
+
+
 class DraftNode(Supported[EvidenceReference]):
     id: Identifier
     label: Label
     category: Category
     description: Summary
+    takeaway: Summary
+    details: list[TopicDetail[EvidenceReference]] = Field(default_factory=list, max_length=2)
     parent_id: Identifier | None
     clause: Label | None
     expandable: bool
+
+    @field_validator("label")
+    @classmethod
+    def require_topic_label(cls, value):
+        if re.fullmatch(
+            r"(?:page\s+\d+\s*[-–—·:,]?\s*)?(?:(?:excerpt|passage|chunk|source)\s*\d*|page\s+\d+)",
+            value, flags=re.I,
+        ):
+            raise ValueError("A topic label must identify a document subject")
+        return value
 
 
 class DraftLink(Supported[EvidenceReference]):
@@ -105,6 +123,8 @@ class AtlasNode(Supported[SourceCitation]):
     label: Label
     category: Category
     description: Summary
+    takeaway: Summary | None = None
+    details: list[TopicDetail[SourceCitation]] = Field(default_factory=list, max_length=2)
     parent_id: Identifier | None = None
     clause: Label | None = None
     expansion: Literal["available", "complete", "exhausted"] = "complete"
@@ -135,7 +155,7 @@ class AtlasGraph(Contract):
     edges: list[AtlasEdge] = Field(max_length=MAX_NODES + 24)
     timeline: list[TimelineEvent[SourceCitation]] = Field(max_length=5)
     coverage: Coverage
-    verification: Literal["full", "partial", "excerpts"] = "full"
+    verification: Literal["full", "partial"] = "full"
 
     @model_validator(mode="after")
     def check_graph(self):
@@ -173,7 +193,8 @@ class AtlasGraph(Contract):
                 raise ValueError("A legal link must have a label and evidence")
         if groups != expected:
             raise ValueError("Grouping edges must match the hierarchy")
-        for item in [*self.nodes, *self.edges, *self.timeline]:
+        details = [detail for node in self.nodes for detail in node.details]
+        for item in [*self.nodes, *self.edges, *self.timeline, *details]:
             if any(citation.document_id != self.document_id for citation in item.citations):
                 raise ValueError("Evidence belongs to a different document")
         if (self.coverage.selected_chunks > self.coverage.total_chunks

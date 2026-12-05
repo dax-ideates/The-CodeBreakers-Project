@@ -15,9 +15,9 @@ from fastapi.testclient import TestClient
 
 from src import atlas_provider, atlas_research, visualization as atlas
 from src.api import app
-from src.conversations import create_conversation
+from src.conversations import _atomic_write, create_conversation
 from src.ingest import create_chunks, extract_pdf, file_path
-from src.visualization_models import InitialDraft
+from src.visualization_models import AtlasRequest, InitialDraft
 
 
 AGREEMENT = (
@@ -39,13 +39,14 @@ def row(document, text, i=1):
 def quote(passage, text):
     match = re.search(r"\[(S\d+)\](?:(?!\[S\d+\]).)*?" + re.escape(text), passage, re.S)
     if not match:
-        raise AssertionError(f"Fixture requires a real source excerpt: {text!r}")
+        raise AssertionError("Fixture requires a real source excerpt")
     return [{"id": match[1], "quote": text}]
 
 
 def topic(citations, label, category, description, *, parent=None, identifier="topic", expandable=False):
     return {"id": identifier, "label": label, "category": category, "description": description,
-            "parent_id": parent, "clause": None, "expandable": expandable, "citations": citations}
+            "takeaway": description, "details": [], "parent_id": parent, "clause": None,
+            "expandable": expandable, "citations": citations}
 
 
 def mocked_generation(_settings, _instructions, prompt, contract):
@@ -61,6 +62,10 @@ def mocked_generation(_settings, _instructions, prompt, contract):
         refund = quote(passages, "The landlord must return the deposit within 14 days after the keys are returned.")
         nodes = [topic(evidence, "Tenant", "party", "Pays monthly rent.", identifier="tenant"),
                  topic(refund, "Landlord", "party", "Returns the deposit.", identifier="landlord", expandable=True)]
+        nodes[1]["takeaway"] = "The landlord returns the deposit within 14 days once the keys are returned."
+        nodes[1]["details"] = [
+            {"question": "What starts the clock?", "answer": "The return of the keys.", "citations": refund},
+        ]
         timeline = [{"title": "Deposit refund", "timing_type": "relative", "timing": "within 14 days",
                      "description": "Measured from when the keys are returned.", "citations": refund}]
     elif "Records Access Policy." in passages:
@@ -115,6 +120,10 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual(200, agreement.status_code, agreement.text)
         graph = agreement.json()["graph"]
         self.assertEqual(["Rental Agreement", "Tenant", "Landlord"], [n["label"] for n in graph["nodes"]])
+        self.assertEqual(3, graph["schema_version"])
+        self.assertIn("within 14 days", graph["nodes"][2]["takeaway"])
+        self.assertEqual("What starts the clock?", graph["nodes"][2]["details"][0]["question"])
+        self.assertEqual(1, graph["nodes"][2]["details"][0]["citations"][0]["page"])
         event = graph["timeline"][0]
         self.assertEqual(("relative", "within 14 days"), (event["timing_type"], event["timing"]))
         self.assertIn("after the keys are returned", event["citations"][0]["excerpt"])
@@ -170,6 +179,8 @@ class AtlasTests(unittest.TestCase):
                 {**node, "id": "missing", "label": "False source",
                  "citations": [{**citation, "id": "S99999"}]},
                 {**node, "id": "schema", "label": "Bad category", "category": "not-a-category"},
+                {**node, "id": "excerpt", "label": "Page 1 · Excerpt 4"},
+                {**node, "id": "new-year", "label": "Different law", "takeaway": "Updates the Act of 1999."},
             ]
             result["links"] = [{"source_id": "document", "target_id": "bad",
                                  "relationship": "unsupported", "citations": [citation]}]
@@ -190,21 +201,79 @@ class AtlasTests(unittest.TestCase):
         self.assertTrue(self.generate(req).json()["cached"])
         self.provider.assert_called_once()
 
-    def test_fully_rejected_draft_shows_only_exact_document_excerpts(self):
+    def test_fully_rejected_draft_has_unavailable_state_without_graph(self):
         self.provider.side_effect = None
         self.provider.return_value = '{"nodes":[{"id":"fabricated","description":"Invented content"}]}'
         result = self.generate()
-        self.assertEqual(200, result.status_code, result.text)
+        self.assertEqual(422, result.status_code)
+        self.assertIn("meaningful document topics", result.json()["detail"])
+        self.assertNotIn("graph", result.json())
+        self.provider.assert_called_once()
+
+    def test_partial_card_keeps_supported_detail_and_discards_invented_deadline(self):
+        def mixed(*args):
+            result = json.loads(mocked_generation(*args))
+            node = result["nodes"][1]
+            node["details"].append({
+                "question": "What is the deadline?",
+                "answer": "20 business days.",
+                "citations": node["citations"],
+            })
+            return json.dumps(result)
+
+        self.provider.side_effect = mixed
+        result = self.generate()
+        self.assertEqual(200, result.status_code)
         graph = result.json()["graph"]
-        self.assertEqual("excerpts", graph["verification"])
-        self.assertEqual("Document excerpts", graph["nodes"][0]["label"])
-        self.assertTrue(graph["nodes"][1:])
-        for node in graph["nodes"][1:]:
-            self.assertEqual(node["description"], node["citations"][0]["excerpt"])
-            self.assertIn(node["description"], AGREEMENT)
-            self.assertEqual(1, node["citations"][0]["page"])
-        self.assertNotIn("Invented content", result.text)
-        self.assertTrue(self.generate().json()["cached"])
+        self.assertEqual("partial", graph["verification"])
+        self.assertEqual(["What starts the clock?"], [d["question"] for d in graph["nodes"][2]["details"]])
+        self.provider.assert_called_once()
+
+    def test_old_excerpt_graph_is_replaced_without_resetting_attempts(self):
+        request = AtlasRequest.model_validate(self.session)
+        path = atlas._cache_path(request, self.documents[self.doc])
+        _atomic_write(path, {"attempts": 2, "seen": [], "graph": {
+            "document_id": self.doc, "language": "English", "schema_version": 2, "verification": "excerpts",
+        }})
+        result = self.generate()
+        self.assertEqual(200, result.status_code)
+        self.assertEqual(3, result.json()["requests_used"])
+        self.assertEqual(3, result.json()["graph"]["schema_version"])
+        self.provider.assert_called_once()
+
+    def test_real_faq_pdf_builds_cited_topics_with_one_mocked_provider_call(self):
+        faq = str(uuid4())
+        self.documents[faq] = [
+            {"id": f"{faq}:{i}", "text": chunk["text"], "metadata": dict(chunk, document_id=faq)}
+            for i, chunk in enumerate(create_chunks(extract_pdf(file_path.with_name("qa-rbi-ombudsman-2026-faq.pdf"))))
+        ]
+
+        def faq_generation(_settings, _instructions, prompt, _contract):
+            sources = dict(re.findall(r"(?m)^\[(S\d+)\]\n[\s\S]*?^Text: ([^\n]+)", json.loads(prompt)["passages"]))
+            def evidence_for(term):
+                for name, passage in sources.items():
+                    offset = passage.casefold().find(term)
+                    if offset != -1:
+                        return [{"id": name, "quote": passage[max(0, offset - 30):offset + 80].strip()}]
+                self.fail("Expected FAQ concept missing from prepared context")
+            ombudsman, complaints = evidence_for("ombudsman"), evidence_for("complaint")
+            return json.dumps({
+                "title": "RBI Ombudsman FAQ",
+                "summary": "The FAQ covers the Ombudsman and complaints.",
+                "citations": ombudsman + complaints,
+                "nodes": [topic(ombudsman, "Ombudsman", "party", "The FAQ describes the Ombudsman.",
+                                identifier="authority"),
+                          topic(complaints, "Complaints", "topic", "The FAQ covers complaints.")],
+                "links": [], "timeline": [],
+            })
+
+        self.provider.side_effect = faq_generation
+        result = self.generate(self.request(faq))
+        self.assertEqual(200, result.status_code)
+        nodes = result.json()["graph"]["nodes"]
+        self.assertEqual(["RBI Ombudsman FAQ", "Ombudsman", "Complaints"], [node["label"] for node in nodes])
+        self.assertTrue(all(citation["page"] >= 1 and citation["document_id"] == faq
+                            for node in nodes for citation in node["citations"]))
         self.provider.assert_called_once()
 
     def test_invalid_overview_header_is_replaced_without_losing_supported_nodes(self):

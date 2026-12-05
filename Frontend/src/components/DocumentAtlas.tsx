@@ -1,8 +1,8 @@
 import { useId, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronRight, LoaderCircle, Network, ScanLine } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, ChevronRight, LoaderCircle, Network, ScanLine } from 'lucide-react';
 import { requestAtlas, type IndexedDocument, type Language } from '../api';
 import type { AtlasGraph, AtlasNode, AtlasResult, AtlasSource } from '../atlas';
-import { AtlasCanvas, nodeKind } from './AtlasCanvas';
+import { AtlasCanvas } from './AtlasCanvas';
 import { AtlasResearch } from './AtlasResearch';
 import { safeWebUrl } from './SourcePanel';
 import './atlas.css';
@@ -62,11 +62,12 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState('');
   const inFlight = useRef(false);
+  const atlas = useRef<HTMLElement>(null);
   const heading = useId();
   const graph = result?.graph;
   const byId = new Map(graph?.nodes.map(node => [node.id, node]));
   const root = byId.get(graph?.root_id ?? '');
-  const viewed = byId.get(selected) ?? root;
+  const viewed = byId.get(selected);
   const focused = byId.get(focus) ?? root;
   const children = new Map<string, AtlasNode[]>();
   graph?.nodes.forEach(node => {
@@ -84,8 +85,7 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
     try {
       const next = await requestAtlas(document, language, node?.id);
       setResult(next);
-      setExpanded(previous => new Set([...previous, node?.id ?? next.graph.root_id]));
-      if (!node) setSelected(next.graph.root_id);
+      if (node) setExpanded(previous => new Set([...previous, node.id]));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Atlas is unavailable. Try again.');
     } finally {
@@ -94,104 +94,99 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
     }
   }
 
-  function choose(node: AtlasNode, toggle = false) {
-    setSelected(node.id);
-    if (focused && !ancestorPath(node, byId).some(parent => parent.id === focused.id)) setFocus('');
-    if (!children.get(node.id)?.length) return;
-    const next = new Set(expanded);
-    if (toggle && node.id === viewed?.id && next.has(node.id)) {
-      next.delete(node.id);
-    } else {
-      ancestorPath(node, byId).forEach(parent => next.add(parent.id));
-    }
-    setExpanded(next);
-  }
-
-  function reset() {
-    if (!root) return;
-    setSelected(root.id);
-    setFocus('');
-    setExpanded(new Set([root.id]));
-  }
-
   function reveal(node: AtlasNode) {
     const path = ancestorPath(node, byId);
-    setExpanded(previous => new Set([...previous, ...path.map(parent => parent.id)]));
+    setExpanded(previous => new Set([...previous, ...path.slice(0, -1).map(parent => parent.id)]));
     setSelected(node.id);
     if (focused && !path.some(parent => parent.id === focused.id)) setFocus('');
   }
 
-  const crumbs = viewed ? ancestorPath(viewed, byId) : [];
+  function toggleBranch(node: AtlasNode) {
+    setExpanded(previous => {
+      const next = new Set(previous);
+      if (next.has(node.id)) next.delete(node.id);
+      else next.add(node.id);
+      return next;
+    });
+  }
+
+  const crumbs = viewed ? ancestorPath(viewed, byId) : root ? [root] : [];
   const connected = graph?.edges.filter(edge => edge.type === 'legal' &&
     [edge.source_id, edge.target_id].includes(viewed?.id ?? '')) ?? [];
   const canExpand = !!result && result.requests_used < result.request_limit;
+  const originalSource = document.pdfUrl || safeWebUrl(document.source_url);
+  const cardSources = viewed ? [...new Map(
+    [...viewed.citations, ...viewed.details.flatMap(detail => detail.citations)].map(source => [source.id, source]),
+  ).values()] : [];
 
-  return <section className="panel atlas-panel" aria-labelledby={heading}>
+  return <section ref={atlas} className="panel atlas-panel" aria-labelledby={heading}>
     <header className="atlas-header">
       <span className="atlas-mark" aria-hidden="true"><Network size={25} /></span>
       <div>
         <p className="atlas-brand">ClearClause Atlas</p>
         <h2 id={heading}>Explore your document visually.</h2>
-        <p>Follow the people, responsibilities, and provisions in this document. Open any topic to read its source.</p>
+        <p>Follow the people, responsibilities, and provisions in this document. Open a topic for a short explanation.</p>
       </div>
       {!graph && <button type="button" className="primary-button" disabled={!!working} onClick={() => void generate()}>
         {working && <LoaderCircle className="animate-spin" size={17} aria-hidden="true" />}
-        {working ? 'Generating Atlas…' : 'Generate Atlas'}
+        {working ? 'Generating Atlas.' : 'Generate Atlas'}
       </button>}
     </header>
-
-    {error && <p role="alert" className="feedback-error atlas-error">{error}</p>}
-    {graph && viewed && focused && root && <>
+    {error && (graph ? <p role="alert" className="feedback-error atlas-error">{error}</p> :
+      <div className="atlas-unavailable" role="status">
+        <h3>Document map unavailable</h3>
+        <p>{error}</p>
+        {originalSource && <a className="atlas-action" href={originalSource} target="_blank" rel="noopener noreferrer">
+          {document.pdfUrl ? 'Open uploaded PDF' : 'Read original webpage'} <ArrowUpRight size={13} />
+        </a>}
+      </div>)}
+    {graph && focused && root && <>
       <div className="atlas-navigation">
         <nav aria-label="Atlas breadcrumb"><ol>
           {crumbs.map((node, index) => <li key={node.id}>
             {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
-            <button type="button" aria-current={node.id === viewed.id ? 'location' : undefined}
-              onClick={() => choose(node)}>{node.label}</button>
+            <button type="button" aria-current={node.id === crumbs.at(-1)?.id ? 'location' : undefined}
+              onClick={() => reveal(node)}>{node.label}</button>
           </li>)}
         </ol></nav>
-        <button className="atlas-action" type="button" onClick={reset}>Document overview</button>
+        <button className="atlas-action" type="button" onClick={() => {
+          setSelected(''); setFocus(''); setExpanded(new Set());
+        }}>Document overview</button>
       </div>
-      <div className="atlas-body">
-        <div className="atlas-visual">
-          <AtlasCanvas graph={graph} root={focused} selected={viewed.id} expanded={expanded}
-            children={children} onChoose={node => choose(node, true)} />
-          <p className="atlas-coverage">
-            Reviewed {graph.coverage.selected_chunks} of {graph.coverage.total_chunks} indexed excerpts
-            {graph.coverage.total_pages > 0 &&
-              ` across ${graph.coverage.selected_pages} of ${graph.coverage.total_pages} indexed pages`}.
-            {' '}{graph.verification === 'excerpts'
-              ? 'The generated map could not be verified. This view shows original excerpts instead.'
-              : graph.verification === 'partial'
-                ? 'Some generated items could not be verified and were omitted.'
-                : 'Atlas highlights selected topics. Explore a branch for more detail.'}
-          </p>
-        </div>
-        <aside id={`${heading}-topic`} tabIndex={-1} className="atlas-inspector" aria-label="Selected topic">
-          {viewed.parent_id && <button type="button" className="atlas-back"
-            onClick={() => { const parent = byId.get(viewed.parent_id!); if (parent) choose(parent); }}>
-            <ArrowLeft size={14} /> Back to parent
-          </button>}
-          <p className="atlas-brand">{nodeKind(viewed.category).label}</p>
-          <h3>{viewed.label}</h3>
+      <AtlasCanvas key={focused.id} graph={graph} root={focused} selected={selected} expanded={expanded}
+        children={children} onChoose={node => setSelected(node.id)} onClose={() => setSelected('')}
+        card={viewed && <>
+          {viewed.takeaway && <p className="atlas-takeaway">{viewed.takeaway}</p>}
+          {viewed.description !== viewed.takeaway && <p>{viewed.description}</p>}
           {viewed.clause && <p className="atlas-clause">{viewed.clause}</p>}
-          <p>{viewed.description}</p>
+          {!!viewed.details.length && <dl className="atlas-card-details">
+            {viewed.details.map((detail, index) => <div key={index}>
+              <dt>{detail.question}</dt><dd>{detail.answer}</dd>
+            </div>)}
+          </dl>}
+          <details className="atlas-card-source">
+            <summary>View source</summary>
+            <Evidence sources={cardSources} document={document} />
+          </details>
           <div className="atlas-inspector-actions">
-            {viewed.id !== root.id && !!children.get(viewed.id)?.length &&
-              <button type="button" className="atlas-action" aria-pressed={focus === viewed.id}
-                onClick={() => { setFocus(focus === viewed.id ? '' : viewed.id); choose(viewed); }}>
-                {focus === viewed.id ? 'Exit focus' : 'Focus on this branch'}
-              </button>}
+            {viewed.id !== focused.id && !!children.get(viewed.id)?.length && <button
+              type="button" className="atlas-action" aria-expanded={expanded.has(viewed.id)}
+              onClick={() => toggleBranch(viewed)}>
+              {expanded.has(viewed.id) ? 'Collapse branch' : 'Expand branch'}
+            </button>}
+            {viewed.id !== root.id && !!children.get(viewed.id)?.length && <button
+              type="button" className="atlas-action" aria-pressed={focus === viewed.id}
+              onClick={() => setFocus(focus === viewed.id ? '' : viewed.id)}>
+              {focus === viewed.id ? 'Exit focus' : 'Focus on this branch'}
+            </button>}
             {viewed.expansion === 'available' && <button type="button" className="atlas-action"
               disabled={!!working || !canExpand} onClick={() => void generate(viewed)}>
               {working === viewed.id ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <ScanLine size={14} />}
-              {working === viewed.id ? 'Exploring…' : 'Explore further'}
+              {working === viewed.id ? 'Exploring.' : 'Explore further'}
             </button>}
           </div>
           {!canExpand && viewed.expansion === 'available' && <p>The Atlas generation limit for this document has been reached.</p>}
           {viewed.expansion === 'exhausted' && <p>No additional supported detail was found.</p>}
-          <h4>Document evidence</h4>
-          <Evidence sources={viewed.citations} document={document} />
           {!!connected.length && <>
             <h4>Related provisions</h4>
             {connected.map(edge => {
@@ -204,16 +199,19 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
               </details>;
             })}
           </>}
-        </aside>
-      </div>
+        </>} />
+      <p className="atlas-coverage">
+        Reviewed {graph.coverage.selected_chunks} of {graph.coverage.total_chunks} indexed excerpts
+        {graph.coverage.total_pages > 0 &&
+          ` across ${graph.coverage.selected_pages} of ${graph.coverage.total_pages} indexed pages`}.
+        {' '}{graph.verification === 'partial'
+          ? 'Some generated items could not be verified and were omitted.'
+          : 'Atlas highlights selected topics. Explore a branch for more detail.'}
+      </p>
       <AtlasTimeline graph={graph} document={document} />
       <AtlasResearch graph={graph} document={document} language={language} onChoose={node => {
         reveal(node);
-        window.requestAnimationFrame(() => {
-          const inspector = window.document.getElementById(`${heading}-topic`);
-          inspector?.focus();
-          inspector?.scrollIntoView({ block: 'nearest' });
-        });
+        atlas.current?.querySelector('.atlas-canvas')?.scrollIntoView({ block: 'nearest' });
       }} />
     </>}
   </section>;
