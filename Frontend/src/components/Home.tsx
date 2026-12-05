@@ -1,27 +1,56 @@
 import { useEffect, useRef, type MouseEventHandler } from 'react';
-import { ArrowUpRight, FileText, Link2, MessageSquareText, Quote, ScanText } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUpRight, FileText, Link2, MessageSquareText, Quote, ScanText, Search } from 'lucide-react';
+
+const steps = ['Add a PDF or public link', 'Ask about a term', 'Open the cited source'];
 
 const features = [
-  { icon: FileText, title: 'Bring your document', text: 'Start with a text-based PDF or a supported public webpage.' },
-  { icon: MessageSquareText, title: 'Ask in your own words', text: 'Get an answer about your document, then ask a follow-up in the same chat.' },
-  { icon: ScanText, title: 'Read the source', text: 'Follow citations to the relevant PDF page or open the cited webpage.' },
+  {
+    icon: FileText,
+    label: 'PDF and webpage intake',
+    title: 'Start with the agreement you have',
+    text: 'Upload one text-based PDF up to 20 MB, or paste an HTTPS link to a supported public webpage.',
+  },
+  {
+    icon: MessageSquareText,
+    label: 'Questions and follow-ups',
+    title: 'Ask in your own words',
+    text: 'Start with a question like “When can I cancel?” Then ask a follow-up in the same conversation to get more detail.',
+  },
+  {
+    icon: ScanText,
+    label: 'Cited evidence',
+    title: 'Go back to the source',
+    text: 'Open a citation to jump to the relevant page of your PDF or visit the cited webpage. Web citations can also show a heading and excerpt.',
+  },
 ];
 
 export function Home({ openWorkspace }: { openWorkspace: MouseEventHandler<HTMLAnchorElement> }) {
-  const featuresSection = useRef<HTMLElement>(null);
+  const featureGrid = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
-    const section = featuresSection.current;
-    if (!section || !('IntersectionObserver' in window) ||
+    const grid = featureGrid.current;
+    if (!grid || !('IntersectionObserver' in window) ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        section.classList.add('section-entered');
-        observer.disconnect();
+
+    const cards = Array.from(grid.children).filter((card): card is HTMLLIElement =>
+      card instanceof HTMLLIElement && card.getBoundingClientRect().top >= window.innerHeight
+    );
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !(entry.target instanceof HTMLLIElement)) continue;
+        entry.target.dataset.reveal = 'shown';
+        observer.unobserve(entry.target);
       }
     }, { threshold: 0.15 });
-    observer.observe(section);
-    return () => observer.disconnect();
+
+    for (const card of cards) {
+      card.dataset.reveal = 'pending';
+      observer.observe(card);
+    }
+    return () => {
+      observer.disconnect();
+      for (const card of cards) delete card.dataset.reveal;
+    };
   }, []);
 
   return (
@@ -54,17 +83,43 @@ export function Home({ openWorkspace }: { openWorkspace: MouseEventHandler<HTMLA
           </div>
         </figure>
       </section>
-      <section className="features" ref={featuresSection} aria-labelledby="features-heading">
+      <section className="workflow" aria-labelledby="workflow-heading">
+        <h2 id="workflow-heading">How it works</h2>
+        <ol>
+          {steps.map((step, index) => (
+            <li key={step}>
+              <span>{step}</span>
+              {index < steps.length - 1 && (
+                <span className="workflow-arrow" aria-hidden="true"><ArrowRight size={18} /><ArrowDown size={18} /></span>
+              )}
+            </li>
+          ))}
+        </ol>
+      </section>
+      <section className="features" aria-labelledby="features-heading">
         <h2 id="features-heading">From document to answer</h2>
-        <ul className="feature-grid">
-          {features.map(({ icon: Icon, title, text }) => (
+        <ul className="feature-grid" ref={featureGrid}>
+          {features.map(({ icon: Icon, label, title, text }) => (
             <li key={title}>
-              <span className="feature-icon"><Icon size={22} aria-hidden="true" /></span>
+              <div className="feature-label">
+                <span className="feature-icon"><Icon size={21} aria-hidden="true" /></span>
+                <span>{label}</span>
+              </div>
               <h3>{title}</h3>
               <p>{text}</p>
             </li>
           ))}
         </ul>
+      </section>
+      <section className="evidence-note" aria-labelledby="evidence-note-heading">
+        <span className="feature-icon"><Search size={22} aria-hidden="true" /></span>
+        <div>
+          <h2 id="evidence-note-heading">When the excerpts don’t answer</h2>
+          <p>ClearClause can tell you when it couldn’t answer from the excerpts it found. It also flags answers with claims it couldn’t verify against the sources.</p>
+        </div>
+        <a className="evidence-cta" href="/workspace" onClick={openWorkspace}>
+          Review an agreement <ArrowUpRight size={17} aria-hidden="true" />
+        </a>
       </section>
     </div>
   );
