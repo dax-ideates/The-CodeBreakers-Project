@@ -184,6 +184,7 @@ cython_debug/
 # Local ClearClause data
 /data/conversations/
 /data/uploads/
+/data/visualizations/
 /data/chroma/
 
 # Frontend dependencies and browser test output

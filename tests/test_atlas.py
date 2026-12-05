@@ -1,0 +1,251 @@
+import json
+import re
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from time import perf_counter
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import httpx
+from fastapi.testclient import TestClient
+
+from src import atlas_provider, atlas_research, visualization as atlas
+from src.api import app
+from src.conversations import create_conversation
+from src.ingest import create_chunks, extract_pdf, file_path
+from src.visualization_models import InitialDraft
+
+
+AGREEMENT = (
+    "Rental Agreement. The tenant pays monthly rent. The landlord must return the deposit within 14 days "
+    "after the keys are returned. The tenant may give written notice if the landlord withholds the deposit."
+)
+POLICY = (
+    "Records Access Policy. The Records Office maintains the public register. "
+    "Applicants may appeal a refusal to the Review Board."
+)
+
+
+def row(document, text, i=1):
+    return {"id": f"{document}:{i}", "text": text, "metadata": {
+        "document_id": document, "page": i, "source": "source.pdf", "chunk_index": 0,
+    }}
+
+
+def quote(passage, text):
+    match = re.search(r"\[(S\d+)\](?:(?!\[S\d+\]).)*?" + re.escape(text), passage, re.S)
+    if not match:
+        raise AssertionError(f"Fixture requires a real source excerpt: {text!r}")
+    return [{"id": match[1], "quote": text}]
+
+
+def topic(citations, label, category, description, *, parent=None, identifier="topic", expandable=False):
+    return {"id": identifier, "label": label, "category": category, "description": description,
+            "parent_id": parent, "clause": None, "expandable": expandable, "citations": citations}
+
+
+def mocked_generation(_settings, _instructions, prompt, contract):
+    data = json.loads(prompt)
+    passages = data["passages"]
+    if contract is not InitialDraft:
+        evidence = quote(passages, "The landlord must return the deposit within 14 days after the keys are returned.")
+        return json.dumps({"nodes": [topic(evidence, "Deposit refund", "finance",
+            "The landlord must return the deposit within 14 days of getting the keys back.")], "links": []})
+    if "Rental Agreement." in passages:
+        title = "Rental Agreement"
+        evidence = quote(passages, "The tenant pays monthly rent.")
+        refund = quote(passages, "The landlord must return the deposit within 14 days after the keys are returned.")
+        nodes = [topic(evidence, "Tenant", "party", "Pays monthly rent.", identifier="tenant"),
+                 topic(refund, "Landlord", "party", "Returns the deposit.", identifier="landlord", expandable=True)]
+        timeline = [{"title": "Deposit refund", "timing_type": "relative", "timing": "within 14 days",
+                     "description": "Measured from when the keys are returned.", "citations": refund}]
+    elif "Records Access Policy." in passages:
+        title = "Records Access Policy"
+        evidence = quote(passages, "The Records Office maintains the public register.")
+        nodes = [topic(evidence, "Records Office", "party", "Maintains the public register."),
+                 topic(quote(passages, "Applicants may appeal a refusal to the Review Board."),
+                       "Appeals", "right", "Applicants can appeal a refusal.", identifier="appeals")]
+        timeline = []
+    else:
+        title = "Odisha Shops Amendment"
+        evidence = quote(passages, "FURTHER TO AMEND THE ODISHA SHOPS AND COMMERCIAL ESTABLISHMENTS ACT, 1956.")
+        nodes = [topic(evidence, "Amended law", "topic", "Updates the principal Act of 1956.")]
+        timeline = []
+    return json.dumps({"title": title, "summary": title, "citations": evidence,
+                       "nodes": nodes, "links": [], "timeline": timeline})
+
+
+class AtlasTests(unittest.TestCase):
+    def setUp(self):
+        stack = self.enterContext(ExitStack())
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.dict("os.environ", {
+            "CLEARCLAUSE_HISTORY_DIR": str(directory / "history"),
+            "CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "5",
+            "GROQ_API_KEY": "mock-key", "CLEARCLAUSE_ATLAS_MODEL": "openai/gpt-oss-20b",
+        }))
+        stack.enter_context(patch.object(atlas, "CACHE_DIR", directory / "cache"))
+        self.doc, self.other, self.statute = (str(uuid4()) for _ in range(3))
+        self.documents = {self.doc: [row(self.doc, AGREEMENT)], self.other: [row(self.other, POLICY)]}
+        self.documents[self.statute] = [
+            {"id": f"{self.statute}:{i}", "text": chunk["text"],
+             "metadata": dict(chunk, document_id=self.statute)}
+            for i, chunk in enumerate(create_chunks(extract_pdf(file_path)))
+        ]
+        stack.enter_context(patch.object(atlas, "_indexed_chunks", side_effect=lambda doc: self.documents.get(doc, [])))
+        self.provider = stack.enter_context(patch.object(atlas, "generate_json", side_effect=mocked_generation))
+        self.client = TestClient(app)
+        self.session = self.request(self.doc)
+
+    @staticmethod
+    def request(doc):
+        return {"document_id": doc, "conversation_id": create_conversation(doc)}
+
+    def generate(self, payload=None):
+        return self.client.post("/atlas/generate", json=payload or self.session)
+
+    def test_distinct_hierarchies_sources_timeline_and_disk_cache(self):
+        start = perf_counter()
+        agreement = self.generate()
+        first_ms = (perf_counter() - start) * 1000
+        self.assertEqual(200, agreement.status_code, agreement.text)
+        graph = agreement.json()["graph"]
+        self.assertEqual(["Rental Agreement", "Tenant", "Landlord"], [n["label"] for n in graph["nodes"]])
+        event = graph["timeline"][0]
+        self.assertEqual(("relative", "within 14 days"), (event["timing_type"], event["timing"]))
+        self.assertIn("after the keys are returned", event["citations"][0]["excerpt"])
+        self.assertTrue(all(cite["document_id"] == self.doc and cite["page"] == 1
+                            for node in graph["nodes"] for cite in node["citations"]))
+        start = perf_counter()
+        cached = self.generate(self.request(self.doc)).json()
+        cached_ms = (perf_counter() - start) * 1000
+        self.assertTrue(cached["cached"])
+        self.assertEqual(graph, cached["graph"])
+        self.assertEqual(1, self.provider.call_count)
+        policy = self.generate(self.request(self.other))
+        statute = self.generate(self.request(self.statute))
+        self.assertEqual(200, policy.status_code, policy.text)
+        self.assertEqual(200, statute.status_code, statute.text)
+        self.assertEqual(["Records Access Policy", "Records Office", "Appeals"],
+                         [node["label"] for node in policy.json()["graph"]["nodes"]])
+        self.assertEqual("Amended law", statute.json()["graph"]["nodes"][1]["label"])
+        self.assertEqual([], policy.json()["graph"]["timeline"])
+        self.assertEqual(3, self.provider.call_count)
+        print(f"Atlas mock request: {first_ms:.1f} ms initial, {cached_ms:.1f} ms disk-cache hit")
+
+    def test_expansion_scoped_merged_and_reused(self):
+        import sys
+
+        graph = self.generate().json()["graph"]
+        node = next(item for item in graph["nodes"] if item["label"] == "Landlord")
+        payload = {**self.session, "node_id": node["id"]}
+        retriever = SimpleNamespace(hybrid_search=Mock(return_value=self.documents[self.other]))
+        with patch.dict(sys.modules, {"src.retriever": retriever}):
+            result = self.client.post("/atlas/expand", json=payload)
+        self.assertEqual(200, result.status_code, result.text)
+        retriever.hybrid_search.assert_called_once()
+        self.assertEqual(self.doc, retriever.hybrid_search.call_args.kwargs["document_id"])
+        self.assertNotIn("Records Access", self.provider.call_args.args[2])
+        new = result.json()["graph"]
+        self.assertEqual(node["id"], new["nodes"][-1]["parent_id"])
+        self.assertIn("14 days", new["nodes"][-1]["citations"][0]["excerpt"])
+        self.assertTrue(self.client.post("/atlas/expand", json=payload).json()["cached"])
+        self.assertEqual(2, self.provider.call_count)
+        self.assertEqual(403, self.client.post("/atlas/expand", json={**payload, "document_id": self.other}).status_code)
+        self.assertEqual(404, self.client.post("/atlas/expand", json={**payload, "node_id": "unknown"}).status_code)
+
+    def test_fabricated_citation_invalid_graph_and_failed_calls_count(self):
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "3"}):
+            def bad_response(settings, instructions, prompt, contract):
+                result = json.loads(mocked_generation(settings, instructions, prompt, contract))
+                if self.provider.call_count == 1:
+                    result["nodes"][0]["citations"][0]["quote"] = "Private details invented from elsewhere."
+                else:
+                    result["nodes"][0]["parent_id"] = "tenant"
+                return json.dumps(result)
+            self.provider.side_effect = bad_response
+            self.assertEqual(502, self.generate().status_code)
+            self.assertEqual(502, self.generate().status_code)
+            self.provider.side_effect = atlas_provider.AtlasError(504, "Mock timeout")
+            self.assertEqual(504, self.generate().status_code)
+            self.assertEqual(429, self.generate().status_code)
+            self.assertEqual(3, self.provider.call_count)
+
+    def test_long_context_samples_whole_document_within_budget(self):
+        chunks = [row(self.doc, ("Section %d. Notice, appeal, and responsibilities. " % i) * 30, i)
+                  for i in range(1, 181)]
+        context = atlas.build_context(atlas._representative(chunks), max_chars=atlas.OVERVIEW_CHARS)
+        pages = [cite["page"] for cite in context["citations"].values()]
+        self.assertIn(1, pages)
+        self.assertTrue(any(page > 160 for page in pages))
+        self.assertLess(len(pages), len(chunks))
+        self.assertLessEqual(len(context["context"]), atlas.OVERVIEW_CHARS)
+
+    def test_missing_document_and_bad_configuration_do_not_spend(self):
+        self.assertEqual(404, self.generate(self.request(str(uuid4()))).status_code)
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_MODEL": "unsupported"}):
+            self.assertEqual(503, self.generate().status_code)
+        self.assertEqual(0, self.provider.call_count)
+
+    def test_sdk_uses_one_strict_call_and_no_retry(self):
+        fake = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=55, completion_tokens=22),
+                               choices=[SimpleNamespace(finish_reason="stop",
+                                                        message=SimpleNamespace(content="{}"))])
+        with patch.object(atlas_provider, "Groq") as sdk:
+            create = sdk.return_value.__enter__.return_value.chat.completions.create
+            create.return_value = fake
+            self.assertEqual("{}", atlas_provider.generate_json(
+                ("test", "openai/gpt-oss-20b"), "Instructions", "Content", InitialDraft))
+            self.assertEqual(0, sdk.call_args.kwargs["max_retries"])
+            create.assert_called_once()
+            contract = create.call_args.kwargs["response_format"]["json_schema"]
+            self.assertTrue(contract["strict"])
+            self.assertEqual(set(contract["schema"]["properties"]), set(contract["schema"]["required"]))
+
+    def test_public_research_payload_filters_private_inputs_and_caches(self):
+        payload = {**self.session, "topic": "tenancy", "jurisdiction": "odisha"}
+        response = httpx.Response(200, request=httpx.Request("POST", "https://api.olostep.com/v1/answers"),
+                                  json={"result": {
+                                      "json_content": json.dumps({"topics_to_explore": ["Deposit refund", "NOT_FOUND"]}),
+                                      "sources": ["https://www.indiacode.nic.in/", "https://127.0.0.1/",
+                                                  "https://example.org@malicious.example/"],
+                                  }})
+        with patch.dict("os.environ", {"OLOSTEP_API_KEY": "mock-olo"}), patch.object(httpx, "stream") as stream:
+            stream.return_value.__enter__.return_value = response
+            self.assertEqual(422, self.client.post("/atlas/research", json={**payload, "topic": AGREEMENT}).status_code)
+            self.assertEqual(422, self.client.post("/atlas/research", json={**payload, "excerpt": AGREEMENT}).status_code)
+            self.assertEqual(403, self.client.post("/atlas/research", json={**payload, "document_id": self.other}).status_code)
+            stream.assert_not_called()
+            self.assertEqual(200, self.generate().status_code)
+            stream.assert_not_called()
+            result = self.client.post("/atlas/research", json=payload)
+            self.assertEqual(200, result.status_code, result.text)
+            self.assertEqual(["https://www.indiacode.nic.in/"], result.json()["sources"])
+            self.assertEqual(["Deposit refund"], result.json()["ideas"])
+            self.assertEqual(result.json(), self.client.post("/atlas/research", json=payload).json())
+            stream.assert_called_once()
+            task = stream.call_args.kwargs["json"]["task"]
+            self.assertIn("Tenancy and deposits", task)
+            self.assertIn("Odisha, India", task)
+            self.assertNotIn(self.doc, task)
+            self.assertNotIn("landlord", task)
+            self.assertNotIn("14 days", task)
+            self.assertNotIn(self.session["conversation_id"], task)
+
+    def test_public_research_missing_key_and_daily_cap(self):
+        payload = {**self.session, "topic": "tenancy", "jurisdiction": "india"}
+        with patch.dict("os.environ", {"OLOSTEP_API_KEY": ""}):
+            self.assertEqual(503, self.client.post("/atlas/research", json=payload).status_code)
+        with patch.dict("os.environ", {"OLOSTEP_API_KEY": "mock-olo"}), patch.object(
+            atlas_research, "_answers", side_effect=atlas_provider.AtlasError(504, "Mock timeout"),
+        ) as answers:
+            self.assertEqual(504, self.client.post("/atlas/research", json=payload).status_code)
+            self.assertEqual(429, self.client.post("/atlas/research", json=payload).status_code)
+            for topic in ("notice", "finance"):
+                self.assertEqual(504, self.client.post("/atlas/research", json={**payload, "topic": topic}).status_code)
+            self.assertEqual(429, self.client.post("/atlas/research", json={**payload, "topic": "privacy"}).status_code)
+            self.assertEqual(3, answers.call_count)
+        self.assertEqual(200, self.generate().status_code)

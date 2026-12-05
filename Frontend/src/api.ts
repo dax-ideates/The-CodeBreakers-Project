@@ -1,3 +1,5 @@
+import type { AtlasResult, ResearchResult } from './atlas';
+
 export type Language = 'English' | 'Hindi' | 'Marathi';
 
 export interface IndexedDocument {
@@ -98,4 +100,28 @@ export async function uploadUrl(url: string): Promise<IndexedDocument> {
     throw new Error('The API did not return a usable webpage session.');
   }
   return { ...result, filename: result.title };
+}
+
+export async function requestAtlas(document: IndexedDocument, language: Language, nodeId?: string) {
+  const { document_id, conversation_id } = document;
+  const result = await post(nodeId ? '/atlas/expand' : '/atlas/generate',
+    JSON.stringify({ document_id, conversation_id, language, node_id: nodeId }),
+    { 'Content-Type': 'application/json' }) as AtlasResult | null;
+  if (result?.graph?.document_id !== document_id || !Array.isArray(result.graph.nodes) ||
+      !result.graph.nodes.some(node => node.id === result.graph.root_id)) {
+    throw new Error('The API did not return a usable Atlas for this document.');
+  }
+  return result;
+}
+
+export async function requestAtlasResearch(document: IndexedDocument, language: Language,
+  topic: string, jurisdiction: string) {
+  const { document_id, conversation_id } = document;
+  const result = await post('/atlas/research', JSON.stringify({
+    document_id, conversation_id, language, topic, jurisdiction,
+  }), { 'Content-Type': 'application/json' }) as ResearchResult | null;
+  if (!Array.isArray(result?.ideas) || !Array.isArray(result?.sources)) {
+    throw new Error('The API did not return usable public research.');
+  }
+  return result;
 }

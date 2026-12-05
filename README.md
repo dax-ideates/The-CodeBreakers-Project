@@ -69,6 +69,43 @@ A response lost before persistence may need to be generated again.
 The React frontend uses the `/upload` and `/chat` routes in `src/api.py`.
 See the [frontend setup](Frontend/README.md) for the two local startup commands.
 
+## ClearClause Atlas
+
+After uploading a PDF or importing a supported webpage, choose **Generate Atlas**
+below chat. Open a node to inspect its source excerpts, expand its available
+children, or focus on that branch. **Explore further** explicitly requests more
+detail for the selected branch. The coverage count describes the excerpts
+reviewed by Atlas. The legal timeline comes from the initial graph response.
+
+Add `GROQ_API_KEY` and `CLEARCLAUSE_ATLAS_MODEL` to the server configuration.
+Choose a credential-enabled model listed in Groq's
+[strict Structured Outputs documentation](https://console.groq.com/docs/structured-outputs),
+such as `openai/gpt-oss-20b`. `CLEARCLAUSE_ATLAS_REQUEST_LIMIT` defaults to 5
+attempted calls per document and language. Atlas makes one Groq request for a
+new overview or explicit branch expansion. Normal chat continues to use its
+existing provider settings.
+
+| Endpoint | Input | Output |
+| --- | --- | --- |
+| `POST /atlas/generate` | `document_id`, `conversation_id`, optional `language` | Graph, cache status, request count and limit |
+| `POST /atlas/expand` | Same fields plus `node_id` | Updated graph and request counts |
+| `POST /atlas/research` | Document and conversation IDs, `topic` and `jurisdiction` option IDs | Public ideas and source URLs |
+
+Atlas scopes lookups to the selected document and checks that the conversation
+belongs to it. It samples indexed sections for the overview and combines a
+node's evidence and explicit section references with scoped hybrid retrieval
+for expansion. The server checks the hierarchy and resolves quoted passages
+against the index. Read the displayed excerpts to assess generated summaries.
+Successful graphs and attempted request counts persist in
+`data/visualizations/`, keyed by document, indexed content, language and schema.
+
+**Explore beyond this document** uses the optional server `OLOSTEP_API_KEY`.
+The form previews the fixed public topic and jurisdiction, then searches only
+when submitted. Document text and identifiers stay with ClearClause for this
+request. Matching links to existing nodes are computed in the browser. Public
+results are cached for 24 hours, with up to three uncached requests per document
+per UTC day.
+
 ## Local history and API integration
 
 The default data/conversations directory contains one UTF-8 JSON file per

@@ -6,6 +6,7 @@ google-genai
 groq
 python-dotenv
 fastapi
+pydantic>=2,<3
 uvicorn
 pytest
 python-multipart

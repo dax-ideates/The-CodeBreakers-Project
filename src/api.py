@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 
 from src.pipeline import document_id_for_pdf, index_document
 from src.conversations import create_conversation
+from src.atlas_provider import AtlasError
+from src.atlas_research import PublicResearch, ResearchRequest, research
+from src.visualization import visualize
+from src.visualization_models import AtlasRequest, AtlasResult, ExpandRequest
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "data" / "uploads"
 
@@ -131,6 +135,37 @@ def chat(request: ChatRequest):
         logger.exception("Unexpected chat failure")
         raise HTTPException(500, "Unexpected server error")
     
+@app.post("/atlas/generate", response_model=AtlasResult)
+def generate_atlas(request: AtlasRequest):
+    return _atlas_response(request)
+
+
+@app.post("/atlas/expand", response_model=AtlasResult)
+def expand_atlas(request: ExpandRequest):
+    return _atlas_response(request)
+
+
+@app.post("/atlas/research", response_model=PublicResearch)
+def research_atlas(request: ResearchRequest):
+    return _atlas_response(request, operation=research)
+
+
+def _atlas_response(request, *, operation=visualize):
+    try:
+        return operation(request)
+    except AtlasError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except HistoryAccessError:
+        raise HTTPException(403, "Conversation access denied") from None
+    except FileNotFoundError:
+        raise HTTPException(404, "Document conversation was not found.") from None
+    except HistoryError:
+        raise HTTPException(503, "Atlas storage is temporarily unavailable.") from None
+    except Exception:
+        logger.exception("Unexpected visualization failure")
+        raise HTTPException(500, "Unexpected server error") from None
+
+
 class UrlRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
 

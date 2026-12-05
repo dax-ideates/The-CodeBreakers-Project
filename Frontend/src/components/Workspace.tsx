@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, FileText, Link2, LoaderCircle, MessageSquareText } from 'lucide-react';
 import { askQuestion, uploadPdf, uploadUrl, type IndexedDocument, type Language } from '../api';
 import { AgreementQa, type QaMessage } from './AgreementQa';
+import { DocumentAtlas } from './DocumentAtlas';
 import { SourcePanel } from './SourcePanel';
 import { UploadPortal } from './UploadPortal';
 
@@ -153,6 +154,7 @@ export function Workspace() {
         )}
         <SourcePanel active={active} messages={messages} />
       </div>
+      {active && <DocumentAtlas key={`${active.conversation_id}:${language}`} document={active} language={language} />}
     </div>
   );
 }

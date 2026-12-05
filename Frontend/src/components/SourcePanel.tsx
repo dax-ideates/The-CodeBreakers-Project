@@ -6,7 +6,7 @@ export function sourceId(messageId: string, citationId: string) {
   return `source-${encodeURIComponent(messageId)}-${encodeURIComponent(citationId)}`;
 }
 
-function safeWebUrl(value?: string) {
+export function safeWebUrl(value?: string) {
   try {
     const parsed = new URL(value ?? '');
     return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null;

@@ -24,10 +24,10 @@ npm ci
 npm run dev
 ```
 
-Open [home](http://127.0.0.1:5173/) or [workspace](http://127.0.0.1:5173/workspace). Vite proxies `/upload`, `/upload-url`, and `/chat` to FastAPI on port 8000. The frontend also supports a public `VITE_API_BASE_URL` for another API origin with compatible CORS configuration.
+Open [home](http://127.0.0.1:5173/) or [workspace](http://127.0.0.1:5173/workspace). Vite proxies `/upload`, `/upload-url`, `/chat`, and `/atlas/*` to FastAPI on port 8000. The frontend also supports a public `VITE_API_BASE_URL` for another API origin with compatible CORS configuration. See [Atlas setup](../README.md#clearclause-atlas) for its server configuration.
 
 ## Verify locally
 
 From `Frontend`, run `npm run build` to type-check and write `dist/`. From the repository root, run `python -m pytest tests -q` in the Python environment. The optional `python tests/browser_smoke.py` uses Playwright and Chromium, starts Vite and FastAPI on ports 5173 and 8000, mocks providers, and isolates upload, index, and chat data. Set `CHROMIUM_EXECUTABLE` to use a system Chromium.
 
-Deployment is deferred. A future static host will need to serve the React entry point for direct `/workspace` requests and route the three API paths to FastAPI.
+Deployment is deferred. A future static host will need to serve the React entry point for direct `/workspace` requests and route the API paths to FastAPI.
