@@ -9,11 +9,11 @@ from itertools import zip_longest
 
 from pydantic import Field, ValidationError
 
-from .atlas_provider import (AtlasError, COMPACT_INSTRUCTIONS, generate_json, groq_settings,
+from .atlas_provider import (AtlasError, FORMAT_ERRORS, generate_json, atlas_settings,
                              request_budget, serialized_size)
 from .context_builder import build_context
-from .conversations import ROOT, _atomic_write, _history_lock, load_history
-from .prompts_groq import ATLAS_INSTRUCTIONS, ATLAS_OVERVIEW, atlas_branch_task
+from .conversations import HistoryAccessError, HistoryError, ROOT, _atomic_write, _history_lock, load_history
+from .prompts_atlas import COMPACT_INSTRUCTIONS, ATLAS_INSTRUCTIONS, ATLAS_OVERVIEW, atlas_branch_task
 from .visualization_models import (
     MAX_NODES, AtlasEdge, AtlasGraph, AtlasNode, AtlasResult, BranchDraft, Contract,
     Coverage, EvidenceReference, ExpandRequest, InitialDraft, SourceCitation, TopicDetail,
@@ -445,6 +445,22 @@ def _document_attempts(path, request, chunks):
 
 
 def visualize(request):
+    attempts = []
+    try:
+        return _visualize(request, attempts)
+    except AtlasError as exc:
+        exc.attempts = attempts
+        raise
+    except (HistoryAccessError, FileNotFoundError):
+        raise
+    except (HistoryError, OSError):
+        error = AtlasError(503, "Atlas storage is unavailable. Try again later.", "storage_unavailable",
+                           stage="storage")
+        error.attempts = attempts
+        raise error from None
+
+
+def _visualize(request, attempts):
     authorize(request)
     chunks = _indexed_chunks(str(request.document_id))
     if not chunks:
@@ -473,7 +489,7 @@ def visualize(request):
         if graph and len(graph.nodes) >= MAX_NODES:
             raise AtlasError(409, "This graph has reached its node limit. Explore an existing topic.", "node_limit")
 
-        settings = groq_settings()
+        settings = atlas_settings()
         if target is None:
             contract = InitialDraft
             task = ATLAS_OVERVIEW
@@ -492,7 +508,6 @@ def visualize(request):
             compact = attempt == 1
             if compact:
                 instructions = COMPACT_INSTRUCTIONS
-                task = "Expand selected topic" if target else "Generate overview"
             context, prompt, size = _prepare_request(
                 settings, instructions, contract, request.language, task, focus, ranked,
                 min(budget, previous_size - 1) if compact else budget, compact)
@@ -502,8 +517,9 @@ def visualize(request):
             state.attempts += 1
             _atomic_write(path, state.model_dump(mode="json"))
             logger.info("Atlas send attempt=%d document_attempt=%d bytes=%d mode=%s",
-                        attempt + 1, used, size, "json_object" if compact else "json_schema")
+                        attempt + 1, used, size, "compact" if compact else "full")
             try:
+                attempts.append({"provider": settings.name, "code": "sent"})
                 raw = generate_json(settings, instructions, prompt, contract)
                 try:
                     payload = json.loads(raw, object_hook=_normalize_citations)
@@ -511,13 +527,12 @@ def visualize(request):
                         raise ValueError("Expected object")
                     raw = json.dumps(payload)
                 except (ValueError, TypeError):
-                    raise AtlasError(502, "Groq returned invalid Atlas JSON. Try a shorter section.",
-                                     "response_malformed") from None
+                    raise AtlasError(502, "Cloudflare returned invalid Atlas JSON. Try a shorter section.",
+                                     "response_malformed", provider=settings.name, stage="provider") from None
                 break
             except AtlasError as exc:
-                if (compact or used >= limit or
-                        exc.code not in {"output_format", "response_empty", "response_truncated",
-                                         "response_incomplete", "response_malformed", "request_size"}):
+                attempts[-1]["code"] = exc.code
+                if compact or used >= limit or exc.code not in FORMAT_ERRORS | {"request_size"}:
                     raise
                 previous_size = size
         try:
@@ -540,10 +555,12 @@ def visualize(request):
             logger.warning("Atlas verification rejected draft: %s; result=%s", failure,
                            recovered[0].verification if recovered else "unavailable")
             if recovered is None:
-                if target is None:
-                    raise AtlasError(422, "Atlas could not verify any meaningful document topics. Consult the source PDF.", "no_evidence") from None
-                raise AtlasError(502, "Atlas could not verify the generated graph against the document. Consult the source PDF.", "no_evidence") from None
+                attempts[-1]["code"] = "no_evidence"
+                raise AtlasError(502 if target else 422, "Atlas could not verify any meaningful document topics. Consult the source PDF.",
+                                 "no_evidence", provider=settings.name, stage="verification") from None
             state.graph, state.seen = recovered
+        attempts[-1]["code"] = "verified"
         state.legacy_graph = False
         _atomic_write(path, state.model_dump(mode="json"))
-        return AtlasResult(graph=state.graph, requests_used=used, request_limit=limit, cached=False)
+        return AtlasResult(graph=state.graph, requests_used=used, request_limit=limit, cached=False,
+                           provider_used=settings.name, attempts=attempts)

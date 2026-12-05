@@ -203,7 +203,14 @@ class AtlasGraph(Contract):
         return self
 
 
+class Attempt(Contract):
+    provider: Literal["cloudflare"]
+    code: str
+
+
 class AtlasResult(Contract):
+    provider_used: Literal["cloudflare"] | None = None
+    attempts: list[Attempt] = Field(default_factory=list, max_length=2)
     graph: AtlasGraph
     requests_used: int = Field(ge=0)
     request_limit: int = Field(ge=1)

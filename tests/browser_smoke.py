@@ -184,8 +184,10 @@ def run():
                 atlas_calls.append(route.request.method)
                 message = ("Atlas evidence exceeds the provider request limit. Try a shorter document section."
                            if len(atlas_calls) == 1 else
-                           "Groq could not produce the requested Atlas format. Use the PDF or try Atlas later.")
-                route.fulfill(status=413 if len(atlas_calls) == 1 else 502, json={"detail": message})
+                           "Cloudflare could not produce the requested Atlas format. Use the PDF or try Atlas later.")
+                route.fulfill(status=413 if len(atlas_calls) == 1 else 502, json={"detail": {
+                    "provider": "cloudflare", "code": "request_size" if len(atlas_calls) == 1 else "output_format",
+                    "action": message, "stage": "provider", "retryable": True, "attempts": []}})
             page.route("**/atlas/generate", reject_atlas)
             for width, reason in [(1440, "request limit"), (390, "requested Atlas format")]:
                 page.set_viewport_size({"width": width, "height": 900})

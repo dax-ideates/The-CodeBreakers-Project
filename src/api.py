@@ -154,16 +154,18 @@ def _atlas_response(request, *, operation=visualize):
     try:
         return operation(request)
     except AtlasError as exc:
-        raise HTTPException(exc.status, str(exc), headers={"X-Atlas-Error": exc.code}) from None
+        error = exc
     except HistoryAccessError:
-        raise HTTPException(403, "Conversation access denied. Reopen the correct document.", headers={"X-Atlas-Error": "access_denied"}) from None
+        error = AtlasError(403, "Conversation access denied. Reopen the correct document.", "access_denied", stage="access")
     except FileNotFoundError:
-        raise HTTPException(404, "Document conversation was not found. Reopen the PDF.", headers={"X-Atlas-Error": "conversation_missing"}) from None
+        error = AtlasError(404, "Document conversation was not found. Reopen the PDF.", "conversation_missing", stage="access")
     except (HistoryError, OSError):
-        raise HTTPException(503, "Atlas storage is temporarily unavailable. Try again later.", headers={"X-Atlas-Error": "storage_unavailable"}) from None
+        error = AtlasError(503, "Atlas storage is temporarily unavailable. Try again later.", "storage_unavailable", stage="storage")
     except Exception:
         logger.error("Unexpected visualization failure")
-        raise HTTPException(500, "Unknown Atlas failure. Contact the operator.", headers={"X-Atlas-Error": "atlas_unknown"}) from None
+        error = AtlasError(500, "Unknown Atlas failure. Contact the operator.", "atlas_unknown")
+    detail = error.detail() if operation is visualize else str(error)
+    raise HTTPException(error.status, detail, headers={"X-Atlas-Error": error.code}) from None
 
 
 class UrlRequest(BaseModel):

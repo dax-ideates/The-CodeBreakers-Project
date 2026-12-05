@@ -77,18 +77,21 @@ children, or focus on that branch. **Explore further** explicitly requests more
 detail for the selected branch. The coverage count describes the excerpts
 reviewed by Atlas. The legal timeline comes from the initial graph response.
 
-Add `GROQ_API_KEY` and `CLEARCLAUSE_ATLAS_MODEL` to the server configuration.
-Choose a credential-enabled model listed in Groq's
-[strict Structured Outputs documentation](https://console.groq.com/docs/structured-outputs),
-such as `openai/gpt-oss-20b`. `CLEARCLAUSE_ATLAS_REQUEST_LIMIT` defaults to 5
-attempted calls per document across languages. Each generation or explicit expansion
-can spend up to two calls within that budget. Atlas measures the serialized UTF-8
-request including the schema and messages. `CLEARCLAUSE_ATLAS_REQUEST_BYTES`
-defaults to 32768 bytes (operator range 1024–131072). This is an application budget.
-A provider 413, output-format rejection, or malformed/incomplete output can trigger
-one smaller JSON Object Mode request with a reduced completion budget. Each
-attempt validates against its own supplied passages. Cache hits spend zero calls.
-Atlas errors include an actionable `detail` and a stable `X-Atlas-Error` header.
+Atlas uses Cloudflare Workers AI with the fixed model `@cf/meta/llama-3.3-70b-instruct-fp8-fast`.
+Set `CLOUDFLARE_ACCOUNT_ID` (32 hex characters) and `CLOUDFLARE_API_TOKEN`
+(a token scoped to Workers AI Read and Edit on that account) in the server environment
+and restart the backend. Install backend requirements with `python -m pip install -r requirements.txt`.
+The server sends bounded excerpts to the account's direct Workers AI REST endpoint
+in JSON Object Mode. [Cloudflare REST setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
+
+`CLEARCLAUSE_ATLAS_REQUEST_LIMIT` defaults to 5 sends per document across languages.
+`CLEARCLAUSE_ATLAS_REQUEST_BYTES` defaults to 32768 bytes (range 1024–131072).
+A size, format, truncated, empty or malformed response can trigger one smaller
+Cloudflare request within the remaining budget. The change of provider preserves
+cached graphs and previously spent attempts. At the cap, use a different public PDF
+with different contents for a new smoke test. Reuploading identical bytes reuses
+the document ID. Generation errors include a structured `detail` with a safe action,
+code, stage, provider, retryability and attempt history, plus the `X-Atlas-Error` header.
 
 | Endpoint | Input | Output |
 | --- | --- | --- |

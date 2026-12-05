@@ -49,6 +49,9 @@ async function post(path: string, body: BodyInit, headers?: HeadersInit): Promis
       ? detail.map((issue) => issue?.msg).filter(Boolean).join(' · ')
       : '';
     throw new Error(
+      (typeof detail?.action === 'string' && typeof detail?.code === 'string' &&
+        [detail.provider === 'cloudflare' ? 'Cloudflare Workers AI.' : '', detail.action,
+          `Error ${detail.code}.`].filter(Boolean).join(' ')) ||
       (typeof detail === 'string' && detail) ||
         validation ||
         (response.status >= 500
