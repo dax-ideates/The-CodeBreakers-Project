@@ -81,9 +81,14 @@ Add `GROQ_API_KEY` and `CLEARCLAUSE_ATLAS_MODEL` to the server configuration.
 Choose a credential-enabled model listed in Groq's
 [strict Structured Outputs documentation](https://console.groq.com/docs/structured-outputs),
 such as `openai/gpt-oss-20b`. `CLEARCLAUSE_ATLAS_REQUEST_LIMIT` defaults to 5
-attempted calls per document and language. Atlas makes one Groq request for a
-new overview or explicit branch expansion. Normal chat continues to use its
-existing provider settings.
+attempted calls per document across languages. Each generation or explicit expansion
+can spend up to two calls within that budget. Atlas measures the serialized UTF-8
+request including the schema and messages. `CLEARCLAUSE_ATLAS_REQUEST_BYTES`
+defaults to 32768 bytes (operator range 1024–131072). This is an application budget.
+A provider 413, output-format rejection, or malformed/incomplete output can trigger
+one smaller JSON Object Mode request with a reduced completion budget. Each
+attempt validates against its own supplied passages. Cache hits spend zero calls.
+Atlas errors include an actionable `detail` and a stable `X-Atlas-Error` header.
 
 | Endpoint | Input | Output |
 | --- | --- | --- |
@@ -96,8 +101,11 @@ belongs to it. It samples indexed sections for the overview and combines a
 node's evidence and explicit section references with scoped hybrid retrieval
 for expansion. The server checks the hierarchy and resolves quoted passages
 against the index. Read the displayed excerpts to assess generated summaries.
-Successful graphs and attempted request counts persist in
-`data/visualizations/`, keyed by document, indexed content, language and schema.
+Graphs persist in `data/visualizations/` by document, indexed content and language.
+A document-wide counter imports the current index’s older per-language counts.
+For an exhausted legacy excerpt map, Atlas returns `legacy_budget`. An operator
+may explicitly raise the configured limit (maximum 20) to allow regeneration.
+Each new call still counts toward the limit.
 
 **Explore beyond this document** uses the optional server `OLOSTEP_API_KEY`.
 The form previews the fixed public topic and jurisdiction, then searches only

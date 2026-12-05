@@ -179,6 +179,23 @@ def run():
             ask.click()
             pdf_source = page.get_by_role('link', name='sample-notice.pdf · page 2', exact=True)
             expect(pdf_source).to_have_attribute('href', re.compile(r'blob:.*#page=2'))
+            atlas_calls = []
+            def reject_atlas(route):
+                atlas_calls.append(route.request.method)
+                message = ("Atlas evidence exceeds the provider request limit. Try a shorter document section."
+                           if len(atlas_calls) == 1 else
+                           "Groq could not produce the requested Atlas format. Use the PDF or try Atlas later.")
+                route.fulfill(status=413 if len(atlas_calls) == 1 else 502, json={"detail": message})
+            page.route("**/atlas/generate", reject_atlas)
+            for width, reason in [(1440, "request limit"), (390, "requested Atlas format")]:
+                page.set_viewport_size({"width": width, "height": 900})
+                page.get_by_role("button", name="Generate Atlas").click()
+                unavailable = page.locator(".atlas-unavailable")
+                expect(unavailable).to_contain_text(reason)
+                expect(unavailable.get_by_role("link", name="Open uploaded PDF")).to_have_attribute("href", re.compile("blob:"))
+                expect(pdf_source).to_be_visible()
+            assert atlas_calls == ["POST", "POST"]
+            page.set_viewport_size({"width": 1440, "height": 960})
             has_pdf_viewer = page.evaluate('navigator.pdfViewerEnabled')
             if not has_pdf_viewer:
                 # Headless shells without a PDF viewer may open a blank download tab.

@@ -13,7 +13,7 @@ Keep each card concise. Use the requested language for labels and explanations.
 Never use generic labels such as Excerpt 1, Passage 2 or Page 3.
 
 Give each node, detail, timeline event and substantive link its own supporting
-citation. Use one citation where possible and two only when needed. Each citation
+citation. Each citation
 uses a supplied S identifier and a consecutive verbatim quote of 16–320 characters.
 Copy punctuation, qualifications and numbers. Use null for a missing clause
 identifier; copy one only if it appears in the same quote. Label unknown category

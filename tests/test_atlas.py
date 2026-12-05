@@ -329,6 +329,144 @@ class AtlasTests(unittest.TestCase):
             self.assertEqual(503, self.generate().status_code)
         self.assertEqual(0, self.provider.call_count)
 
+    def sdk_transport(self, outcomes):
+        """Exercise real SDK serialization and error decoding without opening a socket."""
+        requests = []
+        client_class = atlas_provider.Groq
+        self.provider.side_effect = atlas_provider.generate_json
+
+        def respond(request):
+            data = json.loads(request.content)
+            instructions = (atlas_provider.COMPACT_INSTRUCTIONS if data["response_format"]["type"] == "json_object"
+                            else atlas.ATLAS_INSTRUCTIONS)
+            predicted = atlas_provider.serialized_size(("mock", data["model"]), instructions,
+                                                       data["messages"][1]["content"], InitialDraft)
+            self.assertEqual(predicted, len(request.content))
+            requests.append(request.content)
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if outcome == "success":
+                content = mocked_generation(None, None, data["messages"][1]["content"], InitialDraft)
+                outcome = ("stop", content)
+            status, body = outcome
+            if isinstance(status, int):
+                if body is None:
+                    return httpx.Response(status)
+                return httpx.Response(status, json=body)
+            return httpx.Response(200, json={"id": "mock", "created": 0, "model": data["model"],
+                "object": "chat.completion", "choices": [{"index": 0, "finish_reason": status,
+                "message": {"role": "assistant", "content": body}}]})
+
+        def client(**kwargs):
+            return client_class(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+        self.enterContext(patch.object(atlas_provider, "Groq", side_effect=client))
+        return requests
+
+    def test_wire_413_then_success_cache_and_unicode_budget(self):
+        self.documents[self.doc] += [row(self.doc, "भाडे आणि देयक " * 1800, i) for i in range(2, 60)]
+        requests = self.sdk_transport(iter([(413, None), "success"]))
+        result = self.generate()
+        self.assertEqual(200, result.status_code, result.text)
+        self.assertEqual(2, result.json()["requests_used"])
+        self.assertTrue(self.generate().json()["cached"])
+        self.assertEqual(2, len(requests))
+        first, second = [json.loads(body) for body in requests]
+        self.assertLessEqual(len(requests[0]), atlas.request_budget())
+        self.assertLess(len(requests[1]), len(requests[0]))
+        self.assertLess(second["max_completion_tokens"], first["max_completion_tokens"])
+        self.assertEqual("json_object", second["response_format"]["type"])
+        selected = re.findall(r"^\[S\d+\]$", json.loads(second["messages"][1]["content"])["passages"], re.M)
+        self.assertEqual(len(selected), result.json()["graph"]["coverage"]["selected_chunks"])
+
+    def test_wire_recovery_matrix(self):
+        rejected = (400, {"error": {"code": "json_validate_failed"}})
+        cases = [(rejected, "success", None), (rejected, rejected, "output_format"),
+                 ((413, None), (413, None), "request_size"),
+                 (("length", "{"), ("length", "{"), "response_truncated"),
+                 (("stop", "{"), ("stop", "{"), "response_malformed"),
+                 (("stop", ""), ("stop", ""), "response_empty"),
+                 (("content_filter", ""), ("content_filter", ""), "response_incomplete")]
+        outcomes = iter(item for first, second, _ in cases for item in (first, second))
+        calls = self.sdk_transport(outcomes)
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "2"}):
+            for i, (_, _, expected) in enumerate(cases, 1):
+                doc = str(uuid4())
+                self.documents[doc] = [row(doc, AGREEMENT)]
+                req = self.request(doc)
+                result = self.generate(req)
+                self.assertEqual(expected, result.headers.get("X-Atlas-Error"), result.text)
+                again = self.generate(req)
+                self.assertEqual(429 if expected else 200, again.status_code)
+                self.assertEqual(i * 2, len(calls))
+
+    def test_wire_nonretryable_matrix(self):
+        cases = [((400, None), "provider_unknown"), ((401, None), "provider_auth"),
+                 ((403, None), "provider_auth"), ((500, None), "provider_upstream"),
+                 ((429, None), "provider_quota"), (httpx.ReadTimeout("private"), "provider_timeout"),
+                 (httpx.ConnectError("private"), "provider_network"),
+                 ((400, {"error": {"code": "invalid_json_schema"}}), "request_unsupported"),
+                 ((404, {"error": {"code": "model_not_found"}}), "model_unsupported")]
+        calls = self.sdk_transport(iter(outcome for outcome, _ in cases))
+        for i, (_, code) in enumerate(cases, 1):
+            doc = str(uuid4())
+            self.documents[doc] = [row(doc, AGREEMENT)]
+            result = self.generate(self.request(doc))
+            self.assertEqual(code, result.headers.get("X-Atlas-Error"), result.text)
+            self.assertEqual(i, len(calls))
+
+    def test_preflight_and_storage_errors_do_not_send(self):
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_BYTES": "1024"}):
+            self.assertEqual("request_size", self.generate().headers["X-Atlas-Error"])
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_BYTES": "bad"}):
+            self.assertEqual("config_invalid", self.generate().headers["X-Atlas-Error"])
+        with patch.dict("os.environ", {"GROQ_API_KEY": ""}):
+            self.assertEqual("config_missing", self.generate().headers["X-Atlas-Error"])
+        with patch.object(atlas, "_atomic_write", side_effect=OSError):
+            self.assertEqual("storage_unavailable", self.generate().headers["X-Atlas-Error"])
+        path = atlas._cache_path(AtlasRequest.model_validate(self.session), self.documents[self.doc])
+        _atomic_write(path, {"attempts": -1})
+        self.assertEqual("cache_invalid", self.generate().headers["X-Atlas-Error"])
+        self.provider.assert_not_called()
+
+    def test_strict_single_citations_pass_local_validation(self):
+        import jsonschema
+        data = json.loads(mocked_generation(None, "", json.dumps({"passages": "[S1] " + AGREEMENT}), InitialDraft))
+        def single(entry):
+            if "citations" in entry:
+                entry["citations"] = entry["citations"][0]
+            return entry
+        draft = json.loads(json.dumps(data), object_hook=single)
+        schema = atlas_provider._provider_schema(InitialDraft.model_json_schema())
+        jsonschema.Draft202012Validator(schema).validate(draft)
+        self.provider.side_effect = None
+        self.provider.return_value = json.dumps(draft)
+        self.assertEqual(200, self.generate().status_code)
+
+    def test_legacy_at_cap_and_language_budget(self):
+        req = AtlasRequest.model_validate(self.session)
+        _atomic_write(atlas._cache_path(req, self.documents[self.doc]), {"attempts": 5, "seen": [],
+                      "graph": {"document_id": self.doc, "language": "English", "schema_version": 2}})
+        self.assertEqual("legacy_budget", self.generate().headers["X-Atlas-Error"])
+        self.assertEqual("document_budget", self.generate({**self.session, "language": "Hindi"}).headers["X-Atlas-Error"])
+        self.provider.assert_not_called()
+
+    def test_concurrent_generate_and_quote_outside_supplied_excerpt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.generate().json(), range(2)))
+        self.assertEqual([False, True], sorted(result["cached"] for result in results))
+        self.provider.assert_called_once()
+        tail = "This sentence occurs only outside the supplied excerpt."
+        self.documents[self.other] = [row(self.other, POLICY + " x" * 40000 + tail)]
+        def unsupported(*args):
+            result = json.loads(mocked_generation(*args))
+            result["nodes"] = [topic([{"id": "S1", "quote": tail}], "Tail", "topic", "Hidden text.")]
+            return json.dumps(result)
+        self.provider.side_effect = unsupported
+        result = self.generate(self.request(self.other))
+        self.assertEqual("no_evidence", result.headers["X-Atlas-Error"])
+
     def test_sdk_uses_one_strict_call_and_no_retry(self):
         fake = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=55, completion_tokens=22),
                                choices=[SimpleNamespace(finish_reason="stop",

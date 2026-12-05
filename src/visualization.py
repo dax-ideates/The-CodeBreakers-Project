@@ -9,7 +9,8 @@ from itertools import zip_longest
 
 from pydantic import Field, ValidationError
 
-from .atlas_provider import AtlasError, generate_json, groq_settings
+from .atlas_provider import (AtlasError, COMPACT_INSTRUCTIONS, generate_json, groq_settings,
+                             request_budget, serialized_size)
 from .context_builder import build_context
 from .conversations import ROOT, _atomic_write, _history_lock, load_history
 from .prompts_groq import ATLAS_INSTRUCTIONS, ATLAS_OVERVIEW, atlas_branch_task
@@ -40,6 +41,7 @@ DURATION = re.compile(
 
 
 class CacheState(Contract):
+    legacy_graph: bool = False
     attempts: int = Field(default=0, ge=0)
     graph: AtlasGraph | None = None
     seen: list[str] = Field(default_factory=list)
@@ -100,7 +102,7 @@ def _branch_context(chunks, graph, node):
     ranked = hybrid_search(query, top_k=16, document_id=str(graph.document_id))
     scoped = [by_id[row["id"]] for row in ranked if row["id"] in by_id
               and row["metadata"].get("document_id") == str(graph.document_id)]
-    return build_context([*original, *referenced, *scoped], max_chars=BRANCH_CHARS), ancestry
+    return [*original, *referenced, *scoped], ancestry
 
 
 def _stable_id(prefix, *parts):
@@ -126,16 +128,16 @@ def _read_state(path, request):
             if (cached_graph.get("document_id") != str(request.document_id)
                     or cached_graph.get("language") != request.language):
                 raise ValueError("Cache scope mismatch")
-            record = {**record, "graph": None, "seen": []}
+            record = {**record, "graph": None, "seen": [], "legacy_graph": True}
         state = CacheState.model_validate(record)
     except FileNotFoundError:
         return CacheState()
     except (ValueError, OSError):
-        raise AtlasError(503, "Atlas cache could not be read.") from None
+        raise AtlasError(503, "Atlas cache could not be read. Ask the operator to inspect the saved state.", "cache_invalid") from None
     graph = state.graph
     if graph and (graph.document_id != request.document_id or graph.language != request.language
                   or graph.schema_version != SCHEMA_VERSION):
-        raise AtlasError(503, "Atlas cache could not be verified.")
+        raise AtlasError(503, "Atlas cache could not be verified. Ask the operator to inspect the saved state.", "cache_invalid")
     return state
 
 
@@ -149,7 +151,7 @@ def _evidence(refs, context, by_id, literal=None):
         meta = context["citations"].get(ref.id)
         if meta is None:
             raise ValueError("Unknown source citation")
-        text = _normalize(by_id[meta["chunk_id"]]["text"])
+        text = _normalize(context["supplied"][meta["chunk_id"]])
         quote = _normalize(ref.quote)
         offset = text.find(quote)
         if offset < 0 or len(quote) < 16:
@@ -287,7 +289,7 @@ def _assemble(request, state, draft, chunks, context, target):
 def _overview_reference(context, by_id):
     """Find a source link for the neutral overview used when a title is rejected."""
     for source_id, meta in context["citations"].items():
-        excerpt = _normalize(by_id[meta["chunk_id"]]["text"])[:240]
+        excerpt = _normalize(context["supplied"][meta["chunk_id"]])[:240]
         if len(excerpt) < 16:
             continue
         ref = EvidenceReference(id=source_id, quote=excerpt)
@@ -388,53 +390,136 @@ def _request_limit():
     except ValueError:
         count = 0
     if not 1 <= count <= 20:
-        raise AtlasError(503, "Atlas request limit must be between 1 and 20.")
+        raise AtlasError(503, "Atlas request limit must be between 1 and 20.", "config_invalid")
     return count
+
+
+def _normalize_citations(entry):
+    if isinstance(entry.get("citations"), dict):
+        entry["citations"] = [entry["citations"]]
+    return entry
+
+
+def _prepare_request(settings, instructions, contract, language, task, focus, ranked, budget, compact):
+    ranked = [row for row in ranked if len(_normalize(row["text"])) >= 16]
+    if not ranked:
+        raise AtlasError(422, "No passage is long enough to verify a source quote. "
+                         "Use a PDF with selectable text or run OCR first.", "no_evidence")
+    max_chars = BRANCH_CHARS if focus else OVERVIEW_CHARS
+    excerpt_limit = max_chars if len(ranked) <= 3 else min(2400, max_chars // 12)
+    if compact:
+        max_chars //= 3
+        excerpt_limit = 800
+    while excerpt_limit >= 32:
+        excerpts = [{**row, "text": row["text"][:excerpt_limit]} for row in ranked]
+        context = build_context(excerpts, max_chars=max_chars)
+        selected = {ref["chunk_id"] for ref in context["citations"].values()}
+        context["supplied"] = {row["id"]: row["text"] for row in excerpts if row["id"] in selected}
+        prompt = json.dumps({"task": task, "language": language, "focus": focus,
+                             "passages": context["context"]}, ensure_ascii=False)
+        size = serialized_size(settings, instructions, prompt, contract)
+        if selected and size <= budget:
+            return context, prompt, size
+        max_chars = max(256, max_chars // 2)
+        excerpt_limit //= 2
+    raise AtlasError(413, "Atlas could not fit usable evidence within the request budget. "
+                     "Try a shorter section or ask the operator to review the byte budget.", "request_size")
+
+
+def _document_attempts(path, request, chunks):
+    try:
+        used = json.loads(path.read_text(encoding="utf-8"))["attempts"]
+        if type(used) is not int or used < 0:
+            raise ValueError("Invalid attempt count")
+        return used
+    except FileNotFoundError:
+        # Import all language-specific budgets for the existing index once.
+        total = 0
+        for language in ("English", "Hindi", "Marathi"):
+            local = request.model_copy(update={"language": language})
+            total += _read_state(_cache_path(local, chunks), local).attempts
+        return total
+    except (TypeError, KeyError, ValueError, OSError):
+        raise AtlasError(503, "Atlas budget records could not be verified. Contact the operator.",
+                         "cache_invalid") from None
 
 
 def visualize(request):
     authorize(request)
     chunks = _indexed_chunks(str(request.document_id))
     if not chunks:
-        raise AtlasError(404, "No indexed content for this document.")
+        raise AtlasError(404, "No indexed text. Upload a PDF with selectable text or run OCR first.", "no_text")
     path = _cache_path(request, chunks)
     limit = _request_limit()
 
-    with _history_lock(path):
+    budget_path = CACHE_DIR / f"budget-{request.document_id}.json"
+    with _history_lock(budget_path):
+        used = _document_attempts(budget_path, request, chunks)
         state = _read_state(path, request)
         graph = state.graph
         target = None
         if isinstance(request, ExpandRequest):
             target = next((node for node in graph.nodes if node.id == request.node_id), None) if graph else None
             if target is None:
-                raise AtlasError(404, "Atlas node was not found for this document.")
+                raise AtlasError(404, "This Atlas node is stale. Reopen the saved graph.", "node_stale")
         if graph and (target is None or target.expansion != "available"):
-            return AtlasResult(graph=graph, requests_used=state.attempts, request_limit=limit, cached=True)
-        if state.attempts >= limit:
-            raise AtlasError(429, "This document has reached its Atlas generation limit.")
+            return AtlasResult(graph=graph, requests_used=used, request_limit=limit, cached=True)
+        if state.legacy_graph and used >= limit:
+            raise AtlasError(409, "This older Atlas cannot be verified and its saved budget is exhausted. "
+                             "Ask the operator to review the document limit before regenerating.",
+                             "legacy_budget")
+        if used >= limit:
+            raise AtlasError(429, "This document has reached its Atlas generation limit. Ask the operator to review the document budget.", "document_budget")
         if graph and len(graph.nodes) >= MAX_NODES:
-            raise AtlasError(409, "This graph has reached its node limit.")
+            raise AtlasError(409, "This graph has reached its node limit. Explore an existing topic.", "node_limit")
 
         settings = groq_settings()
         if target is None:
             contract = InitialDraft
             task = ATLAS_OVERVIEW
-            context = build_context(_representative(chunks), max_chars=OVERVIEW_CHARS)
+            ranked = _representative(chunks)
             focus = None
         else:
             contract = BranchDraft
-            context, path_labels = _branch_context(chunks, graph, target)
+            ranked, path_labels = _branch_context(chunks, graph, target)
             task = atlas_branch_task(min(6, MAX_NODES - len(graph.nodes)))
             focus = {"path": path_labels, "explanation": target.description,
                      "existing_children": [node.label for node in graph.nodes if node.parent_id == target.id]}
-        if not context["citations"]:
-            raise AtlasError(422, "No usable excerpts are available for Atlas.")
-
-        prompt = json.dumps({"task": task, "language": request.language, "focus": focus,
-                             "passages": context["context"]}, ensure_ascii=False)
-        state.attempts += 1
-        _atomic_write(path, state.model_dump(mode="json"))
-        raw = generate_json(settings, ATLAS_INSTRUCTIONS, prompt, contract)
+        budget = request_budget()
+        instructions = ATLAS_INSTRUCTIONS
+        previous_size = None
+        for attempt in range(2):
+            compact = attempt == 1
+            if compact:
+                instructions = COMPACT_INSTRUCTIONS
+                task = "Expand selected topic" if target else "Generate overview"
+            context, prompt, size = _prepare_request(
+                settings, instructions, contract, request.language, task, focus, ranked,
+                min(budget, previous_size - 1) if compact else budget, compact)
+            # Reserve durably before dispatch so a crash cannot grant a free retry.
+            used += 1
+            _atomic_write(budget_path, {"attempts": used})
+            state.attempts += 1
+            _atomic_write(path, state.model_dump(mode="json"))
+            logger.info("Atlas send attempt=%d document_attempt=%d bytes=%d mode=%s",
+                        attempt + 1, used, size, "json_object" if compact else "json_schema")
+            try:
+                raw = generate_json(settings, instructions, prompt, contract)
+                try:
+                    payload = json.loads(raw, object_hook=_normalize_citations)
+                    if not isinstance(payload, dict):
+                        raise ValueError("Expected object")
+                    raw = json.dumps(payload)
+                except (ValueError, TypeError):
+                    raise AtlasError(502, "Groq returned invalid Atlas JSON. Try a shorter section.",
+                                     "response_malformed") from None
+                break
+            except AtlasError as exc:
+                if (compact or used >= limit or
+                        exc.code not in {"output_format", "response_empty", "response_truncated",
+                                         "response_incomplete", "response_malformed", "request_size"}):
+                    raise
+                previous_size = size
         try:
             draft = contract.model_validate_json(raw)
             if target and (len(draft.nodes) > min(6, MAX_NODES - len(graph.nodes)) or len(draft.links) > 3):
@@ -456,8 +541,9 @@ def visualize(request):
                            recovered[0].verification if recovered else "unavailable")
             if recovered is None:
                 if target is None:
-                    raise AtlasError(422, "Atlas could not verify any meaningful document topics.") from None
-                raise AtlasError(502, "Atlas could not verify the generated graph against the document.") from None
+                    raise AtlasError(422, "Atlas could not verify any meaningful document topics. Consult the source PDF.", "no_evidence") from None
+                raise AtlasError(502, "Atlas could not verify the generated graph against the document. Consult the source PDF.", "no_evidence") from None
             state.graph, state.seen = recovered
+        state.legacy_graph = False
         _atomic_write(path, state.model_dump(mode="json"))
-        return AtlasResult(graph=state.graph, requests_used=state.attempts, request_limit=limit, cached=False)
+        return AtlasResult(graph=state.graph, requests_used=used, request_limit=limit, cached=False)

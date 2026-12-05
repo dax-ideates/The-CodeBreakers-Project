@@ -201,7 +201,7 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
           </>}
         </>} />
       <p className="atlas-coverage">
-        Reviewed {graph.coverage.selected_chunks} of {graph.coverage.total_chunks} indexed excerpts
+        Reviewed passages from {graph.coverage.selected_chunks} of {graph.coverage.total_chunks} indexed chunks
         {graph.coverage.total_pages > 0 &&
           ` across ${graph.coverage.selected_pages} of ${graph.coverage.total_pages} indexed pages`}.
         {' '}{graph.verification === 'partial'
