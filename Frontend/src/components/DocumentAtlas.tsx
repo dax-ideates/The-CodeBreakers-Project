@@ -160,7 +160,11 @@ export function DocumentAtlas({ document, language }: { document: ActiveDocument
             Reviewed {graph.coverage.selected_chunks} of {graph.coverage.total_chunks} indexed excerpts
             {graph.coverage.total_pages > 0 &&
               ` across ${graph.coverage.selected_pages} of ${graph.coverage.total_pages} indexed pages`}.
-            {' '}Atlas highlights selected topics. Explore a branch for more detail.
+            {' '}{graph.verification === 'excerpts'
+              ? 'The generated map could not be verified. This view shows original excerpts instead.'
+              : graph.verification === 'partial'
+                ? 'Some generated items could not be verified and were omitted.'
+                : 'Atlas highlights selected topics. Explore a branch for more detail.'}
           </p>
         </div>
         <aside id={`${heading}-topic`} tabIndex={-1} className="atlas-inspector" aria-label="Selected topic">

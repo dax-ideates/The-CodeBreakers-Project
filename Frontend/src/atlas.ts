@@ -30,6 +30,7 @@ export interface AtlasEdge {
 export interface AtlasGraph {
   document_id: string;
   root_id: string;
+  verification?: 'full' | 'partial' | 'excerpts';
   nodes: AtlasNode[];
   edges: AtlasEdge[];
   timeline: {

@@ -135,6 +135,7 @@ class AtlasGraph(Contract):
     edges: list[AtlasEdge] = Field(max_length=MAX_NODES + 24)
     timeline: list[TimelineEvent[SourceCitation]] = Field(max_length=5)
     coverage: Coverage
+    verification: Literal["full", "partial", "excerpts"] = "full"
 
     @model_validator(mode="after")
     def check_graph(self):

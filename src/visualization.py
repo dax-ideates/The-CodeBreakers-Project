@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 from itertools import zip_longest
@@ -13,8 +14,10 @@ from .context_builder import build_context
 from .conversations import ROOT, _atomic_write, _history_lock, load_history
 from .visualization_models import (
     MAX_NODES, AtlasEdge, AtlasGraph, AtlasNode, AtlasResult, BranchDraft, Contract,
-    Coverage, ExpandRequest, InitialDraft, SourceCitation,
+    Coverage, DraftNode, EvidenceReference, ExpandRequest, InitialDraft, SourceCitation,
 )
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
 CACHE_DIR = ROOT / "data" / "visualizations"
@@ -36,13 +39,13 @@ Use concise plain language in the requested language and keep quotes and any
 clause identifiers in the source language. Use 'topic' for uncategorized concepts.
 Do not repeat the same provision just to place it under two perspectives. Cross-link
 it if the source expressly supports a legal connection. Organizational links are
-inferred from parent_id and need no separate links. Use null for missing clauses.
+inferred from parent_id and need no separate links. Use null unless a clause identifier appears verbatim in its own supporting quote.
 Set expandable only where there is a meaningful related topic to look up.
 Return only JSON conforming to the provided schema."""
 OVERVIEW_TASK = """Identify this document and what it does. Produce 3–6 top-level
 branches when supported. Prefer the perspectives of stakeholders or authorities when
 the document names them and use provision or subject branches when it doesn't.
-Aim for 8–13 nodes total with 1–2 short child levels, fewer when appropriate.
+Aim for 5–9 nodes total with 1–2 short child levels, fewer when appropriate.
 Use parent_id null for top-level branches. Reserve 'document' for referring to the
 root in legal links. Prefer 0–3 cross-links. Include up to 5 explicit timeline
 events if helpful. Copy each timing value verbatim from its quoted evidence. Mark
@@ -259,10 +262,125 @@ def _assemble(request, state, draft, chunks, context, target):
     graph = AtlasGraph(
         document_id=request.document_id, language=request.language, schema_version=SCHEMA_VERSION,
         root_id=root_id, nodes=nodes, edges=edges, timeline=timeline,
+        verification=previous.verification if previous else "full",
         coverage=Coverage(selected_chunks=len(seen), total_chunks=len(chunks),
                           selected_pages=len(selected_pages), total_pages=len(pages)),
     )
     return graph, sorted(seen)
+
+
+def _direct_excerpts(context, chunks):
+    """Select literal, document-scoped evidence without inventing summaries."""
+    by_id = {row["id"]: row for row in chunks}
+    candidates = []
+    seen = set()
+    for source_id, meta in context["citations"].items():
+        text = _normalize(by_id[meta["chunk_id"]]["text"])
+        excerpt = text[:240].rsplit(" ", 1)[0] if len(text) > 240 and " " in text[:240] else text[:240]
+        if len(excerpt) < 16 or excerpt in seen:
+            continue
+        ref = EvidenceReference(id=source_id, quote=excerpt)
+        try:
+            _evidence([ref], context, by_id)
+        except ValueError:
+            continue
+        seen.add(excerpt)
+        candidates.append((ref, meta.get("page")))
+        if len(candidates) == 6:
+            break
+    return candidates
+
+
+def _extractive_draft(request, context, chunks):
+    excerpts = _direct_excerpts(context, chunks)
+    if not excerpts:
+        return None
+    title, description, page_label, excerpt_label = {
+        "English": ("Document excerpts", "These are source excerpts, not a generated summary.", "Page", "Excerpt"),
+        "Hindi": ("दस्तावेज़ के अंश", "ये मूल दस्तावेज़ के अंश हैं, सारांश नहीं।", "पृष्ठ", "अंश"),
+        "Marathi": ("दस्तऐवजातील उतारे", "हे मूळ दस्तऐवजातील उतारे आहेत, सारांश नाही.", "पृष्ठ", "उतारा"),
+    }[request.language]
+    return InitialDraft(
+        title=title, summary=description, citations=[excerpts[0][0]], links=[], timeline=[],
+        nodes=[
+            DraftNode(id=f"excerpt-{i}", label=f"{page_label} {page} · {excerpt_label} {i}" if page
+                      else f"{excerpt_label} {i}", category="topic", description=ref.quote,
+                      citations=[ref], parent_id=None, clause=None, expandable=False)
+            for i, (ref, page) in enumerate(excerpts, 1)
+        ],
+    )
+
+
+def _recover_draft(raw, contract, request, state, chunks, context, target):
+    """Keep independently verified entries, never guess at missing evidence."""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    def recover(base, items, key, limit, *, cap=None):
+        if not isinstance(items, list):
+            return
+        for item in items[:limit]:
+            if cap is not None and len(base[key]) >= cap:
+                break
+            candidate = {**base, key: [*base[key], item]}
+            try:
+                draft = contract.model_validate(candidate)
+                _assemble(request, state, draft, chunks, context, target)
+            except ValueError:
+                continue
+            base.update(candidate)
+
+    if target:
+        base = {"nodes": [], "links": []}
+    else:
+        base = {"nodes": [], "links": [], "timeline": [],
+                **{key: payload.get(key) for key in ("title", "summary", "citations")}}
+        # Check overview evidence separately; a bad title/summary citation must not
+        # force us to keep it or discard separately supported nodes.
+        try:
+            header = contract.model_validate(base)
+            _evidence(header.citations, context, {row["id"]: row for row in chunks})
+        except ValueError:
+            fallback = _extractive_draft(request, context, chunks)
+            if fallback is None:
+                return None
+            base.update(fallback.model_dump(include={"title", "summary", "citations"}))
+            # Reuse that neutral header instead of unverified provider prose.
+    items = payload.get("nodes")
+    if isinstance(items, list):
+        pending = [item for item in items[:18] if isinstance(item, dict)]
+        alias = "selected" if target else "document"
+        # Visit parents before children even if the provider returned them out of order.
+        for _ in range(8):
+            known = {None, alias, *(node["id"] for node in base["nodes"])}
+            ready = [item for item in pending if isinstance(item.get("parent_id"), (str, type(None)))
+                     and item.get("parent_id") in known]
+            if not ready:
+                break
+            pending = [item for item in pending if item not in ready]
+            room = min(6, MAX_NODES - len(state.graph.nodes)) if target else 18
+            recover(base, ready, "nodes", 18, cap=room)
+            if len(base["nodes"]) >= room:
+                break
+
+    if not base["nodes"]:
+        if target:
+            return None
+        fallback = _extractive_draft(request, context, chunks)
+        if fallback is None:
+            return None
+        graph, seen = _assemble(request, state, fallback, chunks, context, target)
+        return graph.model_copy(update={"verification": "excerpts"}), seen
+
+    recover(base, payload.get("links"), "links", 3 if target else 8)
+    if not target:
+        recover(base, payload.get("timeline"), "timeline", 5)
+    graph, seen = _assemble(request, state, contract.model_validate(base), chunks, context, target)
+    return graph.model_copy(update={"verification": "partial"}), seen
 
 
 def _request_limit():
@@ -326,7 +444,21 @@ def visualize(request):
             if target and (len(draft.nodes) > min(6, MAX_NODES - len(graph.nodes)) or len(draft.links) > 3):
                 raise ValueError("Branch exceeds generation limits")
             state.graph, state.seen = _assemble(request, state, draft, chunks, context, target)
-        except (ValidationError, ValueError):
-            raise AtlasError(502, "Atlas could not verify the generated graph against the document.") from None
+        except ValueError as exc:
+            # Never log error inputs, provider payloads, or source text.
+            reasons = {
+                "Unknown source citation": "unknown_citation",
+                "Unverifiable source quote": "quote_mismatch",
+                "Clause or timing is absent from its evidence": "literal_mismatch",
+                "Unreachable node or hierarchy cycle": "unreachable_node",
+                "Invalid legal link": "invalid_link",
+            }
+            failure = "schema" if isinstance(exc, ValidationError) else reasons.get(str(exc), "graph")
+            recovered = _recover_draft(raw, contract, request, state, chunks, context, target)
+            logger.warning("Atlas verification rejected draft: %s; result=%s", failure,
+                           recovered[0].verification if recovered else "unavailable")
+            if recovered is None:
+                raise AtlasError(502, "Atlas could not verify the generated graph against the document.") from None
+            state.graph, state.seen = recovered
         _atomic_write(path, state.model_dump(mode="json"))
         return AtlasResult(graph=state.graph, requests_used=state.attempts, request_limit=limit, cached=False)

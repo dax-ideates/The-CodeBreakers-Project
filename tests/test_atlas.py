@@ -157,22 +157,91 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual(403, self.client.post("/atlas/expand", json={**payload, "document_id": self.other}).status_code)
         self.assertEqual(404, self.client.post("/atlas/expand", json={**payload, "node_id": "unknown"}).status_code)
 
-    def test_fabricated_citation_invalid_graph_and_failed_calls_count(self):
-        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "3"}):
-            def bad_response(settings, instructions, prompt, contract):
-                result = json.loads(mocked_generation(settings, instructions, prompt, contract))
-                if self.provider.call_count == 1:
-                    result["nodes"][0]["citations"][0]["quote"] = "Private details invented from elsewhere."
-                else:
-                    result["nodes"][0]["parent_id"] = "tenant"
-                return json.dumps(result)
-            self.provider.side_effect = bad_response
-            self.assertEqual(502, self.generate().status_code)
-            self.assertEqual(502, self.generate().status_code)
+    def test_statute_keeps_supported_nodes_and_omits_invalid_items(self):
+        def mixed(settings, instructions, prompt, contract):
+            result = json.loads(mocked_generation(settings, instructions, prompt, contract))
+            node = result["nodes"][0]
+            citation = node["citations"][0]
+            result["nodes"] += [
+                {**node, "id": "bad", "label": "Invented provision",
+                 "citations": [{**citation, "quote": "This invented quote is not in the statute."}]},
+                {**node, "id": "dependent", "parent_id": "bad", "label": "Orphan"},
+                {**node, "id": "missing", "label": "False source",
+                 "citations": [{**citation, "id": "S99999"}]},
+                {**node, "id": "schema", "label": "Bad category", "category": "not-a-category"},
+            ]
+            result["links"] = [{"source_id": "document", "target_id": "bad",
+                                 "relationship": "unsupported", "citations": [citation]}]
+            result["timeline"] = [{"title": "Unsupported date", "timing": "1 January 2035",
+                                   "timing_type": "absolute", "description": "Invented date.",
+                                   "citations": [citation]}]
+            return json.dumps(result)
+
+        self.provider.side_effect = mixed
+        req = self.request(self.statute)
+        result = self.generate(req)
+        self.assertEqual(200, result.status_code, result.text)
+        graph = result.json()["graph"]
+        self.assertEqual("partial", graph["verification"])
+        self.assertEqual(["Odisha Shops Amendment", "Amended law"], [n["label"] for n in graph["nodes"]])
+        self.assertEqual(1, len(graph["edges"]))
+        self.assertEqual([], graph["timeline"])
+        self.assertTrue(self.generate(req).json()["cached"])
+        self.provider.assert_called_once()
+
+    def test_fully_rejected_draft_shows_only_exact_document_excerpts(self):
+        self.provider.side_effect = None
+        self.provider.return_value = '{"nodes":[{"id":"fabricated","description":"Invented content"}]}'
+        result = self.generate()
+        self.assertEqual(200, result.status_code, result.text)
+        graph = result.json()["graph"]
+        self.assertEqual("excerpts", graph["verification"])
+        self.assertEqual("Document excerpts", graph["nodes"][0]["label"])
+        self.assertTrue(graph["nodes"][1:])
+        for node in graph["nodes"][1:]:
+            self.assertEqual(node["description"], node["citations"][0]["excerpt"])
+            self.assertIn(node["description"], AGREEMENT)
+            self.assertEqual(1, node["citations"][0]["page"])
+        self.assertNotIn("Invented content", result.text)
+        self.assertTrue(self.generate().json()["cached"])
+        self.provider.assert_called_once()
+
+    def test_invalid_overview_header_is_replaced_without_losing_supported_nodes(self):
+        def bad_header(settings, instructions, prompt, contract):
+            result = json.loads(mocked_generation(settings, instructions, prompt, contract))
+            result["summary"] = "Unsupported overview"
+            result["citations"] = [{**result["citations"][0], "id": "S99999"}]
+            return json.dumps(result)
+        self.provider.side_effect = bad_header
+        result = self.generate()
+        self.assertEqual(200, result.status_code, result.text)
+        graph = result.json()["graph"]
+        self.assertEqual("partial", graph["verification"])
+        self.assertIn("Landlord", [n["label"] for n in graph["nodes"]])
+        self.assertNotIn("Unsupported overview", result.text)
+
+    def test_recovery_resolves_child_after_parent_in_unordered_draft(self):
+        def unordered(settings, instructions, prompt, contract):
+            result = json.loads(mocked_generation(settings, instructions, prompt, contract))
+            parent = result["nodes"][0]
+            child = {**parent, "id": "rent", "parent_id": parent["id"], "label": "Monthly rent"}
+            result["nodes"].insert(0, child)
+            result["nodes"].insert(1, {**child, "id": "invalid", "parent_id": "invalid"})
+            return json.dumps(result)
+        self.provider.side_effect = unordered
+        result = self.generate()
+        self.assertEqual(200, result.status_code, result.text)
+        nodes = {n["label"]: n for n in result.json()["graph"]["nodes"]}
+        self.assertEqual(nodes["Tenant"]["id"], nodes["Monthly rent"]["parent_id"])
+        self.assertEqual(4, len(nodes))
+
+    def test_failed_provider_calls_still_count(self):
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "2"}):
             self.provider.side_effect = atlas_provider.AtlasError(504, "Mock timeout")
             self.assertEqual(504, self.generate().status_code)
+            self.assertEqual(504, self.generate().status_code)
             self.assertEqual(429, self.generate().status_code)
-            self.assertEqual(3, self.provider.call_count)
+            self.assertEqual(2, self.provider.call_count)
 
     def test_long_context_samples_whole_document_within_budget(self):
         chunks = [row(self.doc, ("Section %d. Notice, appeal, and responsibilities. " % i) * 30, i)
