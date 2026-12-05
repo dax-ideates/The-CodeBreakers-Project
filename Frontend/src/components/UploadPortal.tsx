@@ -40,9 +40,9 @@ export function UploadPortal({ document, isUploading, isAsking, error, onUpload,
   }
 
   return (
-    <section id="upload" className="panel p-5 sm:p-7" aria-labelledby="upload-heading">
+    <section id="upload" className="panel intake-panel" aria-labelledby="upload-heading">
       <div className="mb-5">
-        <h2 id="upload-heading" className="font-display text-2xl font-bold">Upload your agreement</h2>
+        <h2 id="upload-heading">Upload your agreement</h2>
         <p className="mt-1 text-sm text-muted" id={hintId}>One PDF, up to 20 MB.</p>
       </div>
       <form onSubmit={(event) => {
