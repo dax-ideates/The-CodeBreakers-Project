@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, BookOpen, Moon, Sun } from 'lucide-react';
-import { askQuestion, uploadPdf, type IndexedDocument, type Language } from './api';
+import { askQuestion, uploadPdf, uploadUrl, type IndexedDocument, type Language } from './api';
 import { AgreementQa, type QaMessage } from './components/AgreementQa';
 import { AppBackground } from './components/AppBackground';
 import { UploadPortal } from './components/UploadPortal';
@@ -9,6 +9,9 @@ import hero from './assets/agreement-desk.jpg';
 export default function App() {
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
   const [active, setActive] = useState<(IndexedDocument & { pdfUrl: string }) | null>(null);
+  const [mode, setMode] = useState<'pdf' | 'link'>('pdf');
+  const [url, setUrl] = useState('');
+  const [draft, setDraft] = useState(false);
   const [language, setLanguage] = useState<Language>('English');
   const [messages, setMessages] = useState<QaMessage[]>([]);
   const [busy, setBusy] = useState<'upload' | 'chat' | null>(null);
@@ -44,6 +47,24 @@ export default function App() {
       setBusy(null);
       inFlight.current = false;
     }
+  }
+
+  function switchMode(next: 'pdf' | 'link') {
+    if (next === mode || inFlight.current) return;
+    if ((active || draft || url) && !window.confirm('Switch source type? This clears the selected source and chat.')) return;
+    setActive(null); setMessages([]); setUrl(''); setDraft(false);
+    setUploadError(null); setChatError(null); setMode(next);
+  }
+
+  async function handleLink() {
+    if (inFlight.current) return;
+    inFlight.current = true; setBusy('upload'); setUploadError(null);
+    try {
+      const indexed = await uploadUrl(url.trim());
+      setActive({ ...indexed, pdfUrl: '' }); setMessages([]); setChatError(null);
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : 'The webpage could not be imported.');
+    } finally { setBusy(null); inFlight.current = false; }
   }
 
   async function handleAsk(question: string) {
@@ -99,7 +120,7 @@ export default function App() {
               Understand your agreement.
             </h1>
             <p className="mt-5 max-w-md text-base leading-relaxed text-muted">
-              Upload a PDF, ask about the terms that matter to you, and see which pages support the answers.
+              Upload a PDF or import a public webpage, ask about its terms, and check the supporting sources.
             </p>
             <a href="#upload" className="primary-button mt-7 self-start">
               Go to upload <ArrowDown size={17} aria-hidden="true" />
@@ -108,8 +129,23 @@ export default function App() {
           <img src={hero} alt="" className="hero-image" />
         </section>
         <div className="mt-6 grid gap-6">
-          <UploadPortal document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
-            error={uploadError} onUpload={handleUpload} />
+          <div className="flex gap-3" aria-label="Source type">
+            <button className="primary-button" aria-pressed={mode === 'pdf'} disabled={!!busy} onClick={() => switchMode('pdf')}>Upload PDF</button>
+            <button className="primary-button" aria-pressed={mode === 'link'} disabled={!!busy} onClick={() => switchMode('link')}>Paste a Link</button>
+          </div>
+          {mode === 'link' ? <section id="upload" className="panel p-5 sm:p-7">
+            <h2 className="font-display text-2xl font-bold">Import a public webpage</h2>
+            <p className="my-3 text-sm text-muted">One allowed HTTPS webpage. No private, signed or PDF links.</p>
+            <form onSubmit={event => { event.preventDefault(); void handleLink(); }}>
+              <label htmlFor="source-url">Webpage URL</label>
+              <input id="source-url" className="field w-full p-3 my-3" type="url" required maxLength={2048} value={url}
+                disabled={!!busy} placeholder="https://www.rbi.org.in/" onChange={event => setUrl(event.target.value)} />
+              <button className="primary-button" disabled={!!busy || !url.trim()}>{busy === 'upload' ? 'Importing webpage…' : 'Import webpage'}</button>
+            </form>
+            {uploadError && <p role="alert" className="feedback-error mt-3">{uploadError}</p>}
+            <p role="status" className="mt-3">{busy === 'upload' ? 'Preparing webpage for questions.' : active ? `${active.title} is ready for questions.` : ''}</p>
+          </section> : <UploadPortal document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
+            error={uploadError} onUpload={handleUpload} onDraft={setDraft} />}
           {active && (
             <AgreementQa key={active.conversation_id} language={language} setLanguage={setLanguage}
               messages={messages} isAsking={busy === 'chat'} isUploading={busy === 'upload'}

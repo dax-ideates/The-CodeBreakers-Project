@@ -10,9 +10,10 @@ interface UploadPortalProps {
   isAsking: boolean;
   error: string | null;
   onUpload: (file: File) => void;
+  onDraft: (dirty: boolean) => void;
 }
 
-export function UploadPortal({ document, isUploading, isAsking, error, onUpload }: UploadPortalProps) {
+export function UploadPortal({ document, isUploading, isAsking, error, onUpload, onDraft }: UploadPortalProps) {
   const input = useRef<HTMLInputElement>(null);
   const hintId = useId();
   const [selected, setSelected] = useState<File | null>(null);
@@ -22,6 +23,7 @@ export function UploadPortal({ document, isUploading, isAsking, error, onUpload 
 
   function select(files: FileList | null) {
     if (busy || !files?.length) return;
+    onDraft(true);
     setSelected(null);
     setFileError(null);
 

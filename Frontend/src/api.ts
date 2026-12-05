@@ -6,11 +6,18 @@ export interface IndexedDocument {
   conversation_id: string;
   chunk_count: number;
   status: 'indexed';
+  title?: string;
+  source_url?: string;
 }
 
 export interface Citation {
   source: string;
-  page: number;
+  page?: number;
+  source_type?: string;
+  source_url?: string;
+  title?: string;
+  heading?: string;
+  excerpt?: string;
   document_id?: string;
 }
 
@@ -82,4 +89,13 @@ export async function askQuestion(
     throw new Error('The API did not return an answer.');
   }
   return result;
+}
+
+export async function uploadUrl(url: string): Promise<IndexedDocument> {
+  const result = await post('/upload-url', JSON.stringify({ url }), { 'Content-Type': 'application/json' }) as IndexedDocument;
+  if (result?.status !== 'indexed' || !result.document_id || !result.conversation_id ||
+      typeof result.title !== 'string' || typeof result.source_url !== 'string' || typeof result.chunk_count !== 'number') {
+    throw new Error('The API did not return a usable webpage session.');
+  }
+  return { ...result, filename: result.title };
 }

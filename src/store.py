@@ -20,7 +20,7 @@ model = SentenceTransformer(
 model.half()
 
 client = chromadb.PersistentClient(                     #creates or opens a database on the disk
-    path=str(ROOT / "data" / "chroma")
+    path=os.getenv("CLEARCLAUSE_INDEX_DIR", str(ROOT / "data" / "chroma"))
 )
 
 collection = client.get_or_create_collection(
@@ -44,14 +44,15 @@ def store_chunks(chunks, vectors, *, document_id=None):
     metadatas = []
 
     for chunk in chunks:
-        uid = f"{chunk['source']}_p{chunk['page']}_c{chunk['chunk_index']}"
+        uid = f"{chunk['source']}_p{chunk.get('page', 0)}_c{chunk['chunk_index']}"
         if document_id is not None:
-            uid = f"{document_id}:p{chunk['page']}:c{chunk['chunk_index']}"
+            uid = f"{document_id}:p{chunk.get('page', 0)}:c{chunk['chunk_index']}"
         ids.append(uid)
         documents.append(chunk["text"])
         metadatas.append({
             "source": chunk["source"],
-            "page": chunk["page"],
+            **({"page": chunk["page"]} if "page" in chunk else {}),
+            **{k: chunk[k] for k in ("source_type", "source_url", "title", "heading") if k in chunk},
             "chunk_index": chunk["chunk_index"]
         })
         if document_id is not None:

@@ -51,7 +51,21 @@ function Answer({ message, documentId, pdfUrl, filename }: SourceDocument & { me
       {citations.length > 0 && (
         <ul aria-label="Sources" className="mt-3 grid gap-2 border-t border-current/10 pt-3">
           {citations.map(([id, citation]) => {
-            const uploaded = citation.document_id === documentId;
+            let webUrl: string | null = null;
+            try {
+              const parsed = new URL(citation.source_url ?? '');
+              if (citation.source_type === 'web' && parsed.protocol === 'https:' && !parsed.username && !parsed.password) webUrl = parsed.href;
+            } catch {}
+            const uploaded = !!pdfUrl && citation.document_id === documentId;
+            if (citation.source_type === 'web') return (
+              <li key={id} id={`${prefix}-${id}`} tabIndex={-1} className="source-row">
+                <span className="font-mono text-xs font-semibold">{id}</span>
+                <div>{webUrl ? <a href={webUrl} target="_blank" rel="noopener noreferrer" className="break-all underline">{citation.title || webUrl} · {webUrl}</a> : <span>Source unavailable</span>}
+                  {citation.heading && <p>{citation.heading}</p>}
+                  {citation.excerpt && <p className="text-sm text-muted">{citation.excerpt}</p>}
+                </div>
+              </li>
+            );
             const label = `${uploaded ? filename : citation.source} · page ${citation.page}`;
             return (
               <li key={id} id={`${prefix}-${id}`} tabIndex={-1} className="source-row">

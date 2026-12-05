@@ -105,3 +105,44 @@ From the repository root with dependencies installed:
 The test suite mocks Gemini and includes a real PDF/Chroma indexing test that
 uses lightweight deterministic encoders. For a live Gemini smoke test, use the
 local chat above with a non-confidential sample PDF and your configured key.
+
+
+## Webpage import (local)
+Install `pip install -r requirements.txt`, copy `.env.example` to `.env` locally,
+and add server-only `OLOSTEP_API_KEY` (the team sponsor key), `HF_TOKEN`,
+`GEMINI_API_KEY` and an available `GEMINI_MODEL`. Never put keys in Vite variables.
+Run `uvicorn src.api:app --host 127.0.0.1 --port 8000`, then in `Frontend`
+run `npm ci` and `npm run dev`. Open http://127.0.0.1:5173.
+Vite proxies `/upload`, `/upload-url`, `/chat` directly (no `/api` prefix).
+
+Choose **Upload PDF** or **Paste a Link**. Switching clears the source/chat only
+after confirmation when work exists. Each chat uses one source and returned IDs.
+PDF page citations remain local PDF links; webpage citations show a clickable HTTPS
+URL, title, heading and excerpt, without invented pages or rendered scraped HTML.
+
+`POST /upload-url` accepts `{"url":"https://www.rbi.org.in/"}`. Default exact
+hosts: `www.rbi.org.in`, `rbi.org.in`, `www.indiacode.nic.in`; configure the small
+trusted list with `OLOSTEP_ALLOWED_HOSTS`. Subdomains are not implied. Only public
+HTTPS port 443 is supported. Query strings (including signed links), fragments,
+credentials, private paths, internal addresses and direct PDFs are rejected.
+Only add hosts whose public webpages are appropriate to import. No login,
+paywall bypass, crawling, target fetches or provider-hosted output fetches.
+
+One Olostep POST per import requests inline Markdown as documented at
+https://docs.olostep.com/features/scrapes. Follow-ups use the existing isolated
+index, never Olostep. Imports have a 25-second transport budget, 2 MiB response
+limit and 250,000-character content limit. Empty, blocked, failed or unexpected
+reported destinations are rejected before indexing. If the provider does not
+report a final destination, redirect detection is limited to its returned metadata.
+Webpage text remains untrusted evidence under the existing prompt rules.
+Stable source IDs hash normalized URL plus content. Conversations begin only
+after indexing. `CLEARCLAUSE_INDEX_DIR` and `CLEARCLAUSE_HISTORY_DIR` allow isolated
+local test data; keep generated data out of Git. Tests mock provider/model calls;
+no live sponsor API test is required or performed.
+
+Offline verification: `python -m pytest tests -q`; frontend `npm run build`.
+Optional browser smoke: install Playwright and its Chromium runtime, then run
+`python tests/browser_smoke.py` with ports 8000 and 5173 free. Set
+`CHROMIUM_EXECUTABLE` to a working system Chromium binary if needed. The script
+uses temporary Chroma/history, fake models and a fake provider; its source click
+is intercepted locally so it does not fetch a target webpage.
