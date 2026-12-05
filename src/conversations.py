@@ -98,7 +98,12 @@ def _validate_history(data, conversation_id):
                 if (not isinstance(source, dict) or source.get("document_id") != data["document_id"]
                         or not isinstance(source.get("source"), str)
                         or not isinstance(source.get("chunk_id"), str)
-                        or type(source.get("page")) is not int or source["page"] < 1):
+                        or (source.get("source_type") != "web" and
+                            (type(source.get("page")) is not int or source["page"] < 1))
+                        or (source.get("source_type") == "web" and
+                            ("page" in source or not isinstance(source.get("source_url"), str)
+                             or not source["source_url"].startswith("https://")
+                             or not isinstance(source.get("title"), str)))):
                     raise ValueError("Invalid historical citation source")
 
 

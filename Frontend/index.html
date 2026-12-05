@@ -3,11 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Read your agreements with ClearClause. Upload a PDF and ask questions with source citations." />
+    <meta name="description" content="Read your agreements with ClearClause. Ask questions about a PDF or public webpage and read the cited sources." />
     <title>ClearClause · Agreement reader</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <script>
       try {
         document.documentElement.classList.toggle('dark', localStorage.getItem('clearclause-theme') === 'dark');
@@ -15,6 +12,23 @@
     </script>
   </head>
   <body>
+    <noscript>
+      <main class="layout fallback">
+        <h1>Know what you’re agreeing to.</h1>
+        <p>ClearClause helps you ask questions about an agreement and read the passages that support the answer.</p>
+        <h2>How it works</h2>
+        <ol>
+          <li>Upload one text-based PDF up to 20 MB, or paste a link to a supported public HTTPS webpage.</li>
+          <li>Ask a question in your own words, then ask a follow-up in the same conversation.</li>
+          <li>Open citations to jump to the relevant PDF page or visit the cited webpage.</li>
+        </ol>
+        <h2>Example from a fictional agreement</h2>
+        <p>Juniper Studio requires written notice at least 30 calendar days before the next renewal date. Section 4.2 gives members 14 calendar days from receiving a fee-increase notice to cancel in writing.</p>
+        <h2>When the excerpts don’t answer</h2>
+        <p>ClearClause can tell you when it couldn’t answer from the excerpts it found and can flag claims it couldn’t verify.</p>
+        <p>Enable JavaScript to try the interactive example or use the workspace.</p>
+      </main>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

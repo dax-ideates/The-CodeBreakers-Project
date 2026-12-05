@@ -131,6 +131,25 @@ def chat(request: ChatRequest):
         logger.exception("Unexpected chat failure")
         raise HTTPException(500, "Unexpected server error")
     
+class UrlRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@app.post("/upload-url")
+def upload_url(request: UrlRequest):
+    from src.web_import import ImportFailure, index_webpage
+    try:
+        document_id, count, title, source_url = index_webpage(request.url)
+        conversation_id = create_conversation(document_id)
+        return {"document_id": document_id, "conversation_id": conversation_id,
+                "chunk_count": count, "title": title, "source_url": source_url, "status": "indexed"}
+    except ImportFailure as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except Exception:
+        logger.exception("Webpage indexing failed")
+        raise HTTPException(500, "Webpage indexing failed. Try again.") from None
+
+
 @app.post("/upload")
 def upload_document(file: UploadFile = File(...)):
 

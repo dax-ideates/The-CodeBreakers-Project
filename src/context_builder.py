@@ -16,8 +16,9 @@ def build_context(results, max_chars=12000):
         label = f"S{len(citations) + 1}"
         block = (
             f"[{label}]\n"
-            f"Source: {metadata['source']}\n"
-            f"Page: {metadata['page']}\n"
+            f"Source: {metadata['source']}\n" +
+            (f"URL: {metadata['source_url']}\nHeading: {metadata.get('heading', '')}\n"
+             if metadata.get("source_type") == "web" else f"Page: {metadata['page']}\n") +
             f"Text: {chunk['text']}\n\n"
         )
         cost = len(escape(block))
@@ -26,7 +27,9 @@ def build_context(results, max_chars=12000):
         remaining -= cost
         citations[label] = {
             "source": metadata["source"],
-            "page": metadata["page"],
+            **({"page": metadata["page"]} if "page" in metadata else {}),
+            **{k: metadata[k] for k in ("source_type", "source_url", "title", "heading") if k in metadata},
+            **({"excerpt": chunk["text"][:500]} if metadata.get("source_type") == "web" else {}),
             "chunk_id": chunk_id,
         }
         if "document_id" in metadata:
