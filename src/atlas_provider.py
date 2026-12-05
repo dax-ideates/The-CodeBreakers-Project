@@ -51,6 +51,31 @@ def _provider_schema(value):
     return result
 
 
+def _request_rejection_reason(error):
+    """Return only predefined diagnostic tags, never provider text or payload."""
+    body = error.body if isinstance(error.body, dict) else {}
+    details = body.get("error", body)
+    if not isinstance(details, dict):
+        return "unclassified"
+    code = details.get("code")
+    if isinstance(code, str) and code in {
+        "json_validate_failed", "invalid_json_schema", "context_length_exceeded",
+        "model_not_found", "model_decommissioned", "model_not_supported",
+    }:
+        return code
+    # Some Groq 400 responses include a message but no machine-readable code.
+    message = details.get("message")
+    if isinstance(message, str):
+        value = message.casefold()
+        if any(term in value for term in ("maximum context length", "context length exceeded")):
+            return "context_length"
+        if any(term in value for term in ("json schema", "json_schema", "response_format", "structured output")):
+            return "structured_output"
+        if "failed to generate json" in value:
+            return "json_generation"
+    return "unclassified"
+
+
 def generate_json(settings, instructions, prompt, contract):
     key, model = settings
     options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss-") else {}
@@ -75,7 +100,8 @@ def generate_json(settings, instructions, prompt, contract):
     except APIConnectionError:
         raise AtlasError(503, "Atlas could not reach GroqCloud.") from None
     except APIStatusError as exc:
-        logger.warning("Atlas Groq request failed status=%s", exc.status_code)
+        logger.warning("Atlas Groq request failed status=%s reason=%s", exc.status_code,
+                       _request_rejection_reason(exc))
         raise AtlasError(502, "GroqCloud could not generate Atlas. Check the configured model if this persists.") from None
 
     usage = result.usage

@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
+from groq import BadRequestError
 from fastapi.testclient import TestClient
 
 from src import atlas_provider, atlas_research, visualization as atlas
@@ -273,6 +274,23 @@ class AtlasTests(unittest.TestCase):
             contract = create.call_args.kwargs["response_format"]["json_schema"]
             self.assertTrue(contract["strict"])
             self.assertEqual(set(contract["schema"]["properties"]), set(contract["schema"]["required"]))
+
+    def test_groq_400_logs_predefined_reason_without_provider_payload(self):
+        response = httpx.Response(400, request=httpx.Request("POST", "https://example.invalid"))
+        body = {"error": {"message": "Could not generate. Private excerpt.",
+                          "code": "json_validate_failed", "failed_generation": "private draft"}}
+        error = BadRequestError("Forbidden to log this text", response=response, body=body)
+        with patch.object(atlas_provider, "Groq") as sdk, self.assertLogs("src.atlas_provider") as captured:
+            sdk.return_value.__enter__.return_value.chat.completions.create.side_effect = error
+            with self.assertRaises(atlas_provider.AtlasError):
+                atlas_provider.generate_json(("secret", "openai/gpt-oss-20b"), "Private prompt", "Source", InitialDraft)
+        self.assertIn("status=400 reason=json_validate_failed", captured.output[0])
+        self.assertNotIn("private", captured.output[0].lower())
+        self.assertNotIn("secret", captured.output[0])
+
+        body["error"]["code"] = "unknown_value_with_private_text"
+        body["error"]["message"] = "Invalid schema for response_format: Private excerpt."
+        self.assertEqual("structured_output", atlas_provider._request_rejection_reason(error))
 
     def test_public_research_payload_filters_private_inputs_and_caches(self):
         payload = {**self.session, "topic": "tenancy", "jurisdiction": "odisha"}
