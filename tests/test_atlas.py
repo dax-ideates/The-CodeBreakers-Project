@@ -296,7 +296,17 @@ class AtlasTests(unittest.TestCase):
         payload = {**self.session, "topic": "tenancy", "jurisdiction": "odisha"}
         response = httpx.Response(200, request=httpx.Request("POST", "https://api.olostep.com/v1/answers"),
                                   json={"result": {
-                                      "json_content": json.dumps({"topics_to_explore": ["Deposit refund", "NOT_FOUND"]}),
+                                      "json_content": json.dumps({"findings": [
+                                          {"heading": "Deposit refund",
+                                           "answer": "Check whether the official tenancy rules cover deductions and how the refund process is triggered.",
+                                           "source_url": "https://www.indiacode.nic.in/"},
+                                          {"heading": "Invented source",
+                                           "answer": "This is sufficiently long, but the provider did not report its source.",
+                                           "source_url": "https://other.example/"},
+                                          {"heading": "Internal address",
+                                           "answer": "This is sufficiently long, but its source cannot be linked safely.",
+                                           "source_url": "https://127.0.0.1/"},
+                                      ]}),
                                       "sources": ["https://www.indiacode.nic.in/", "https://127.0.0.1/",
                                                   "https://example.org@malicious.example/"],
                                   }})
@@ -312,6 +322,10 @@ class AtlasTests(unittest.TestCase):
             self.assertEqual(200, result.status_code, result.text)
             self.assertEqual(["https://www.indiacode.nic.in/"], result.json()["sources"])
             self.assertEqual(["Deposit refund"], result.json()["ideas"])
+            self.assertEqual(1, len(result.json()["findings"]))
+            finding = result.json()["findings"][0]
+            self.assertIn("how the refund process is triggered", finding["answer"])
+            self.assertEqual("https://www.indiacode.nic.in/", finding["source_url"])
             self.assertEqual(result.json(), self.client.post("/atlas/research", json=payload).json())
             stream.assert_called_once()
             task = stream.call_args.kwargs["json"]["task"]
@@ -321,6 +335,17 @@ class AtlasTests(unittest.TestCase):
             self.assertNotIn("landlord", task)
             self.assertNotIn("14 days", task)
             self.assertNotIn(self.session["conversation_id"], task)
+
+    def test_public_research_rejects_link_only_and_unattributed_answers(self):
+        payload = {**self.session, "topic": "privacy", "jurisdiction": "india"}
+        response = httpx.Response(200, request=httpx.Request("POST", "https://api.olostep.com/v1/answers"),
+                                  json={"result": {"json_content": '{"findings":[]}',
+                                                   "sources": ["https://www.indiacode.nic.in/"]}})
+        with patch.dict("os.environ", {"OLOSTEP_API_KEY": "mock-olo"}), patch.object(httpx, "stream") as stream:
+            stream.return_value.__enter__.return_value = response
+            result = self.client.post("/atlas/research", json=payload)
+            self.assertEqual(502, result.status_code, result.text)
+            self.assertIn("did not return an answer", result.json()["detail"])
 
     def test_public_research_missing_key_and_daily_cap(self):
         payload = {**self.session, "topic": "tenancy", "jurisdiction": "india"}

@@ -33,7 +33,7 @@
 .atlas-link { fill: none; stroke: var(--muted); stroke-opacity: .48; stroke-width: 1.5px; }
 .atlas-link-active { stroke: var(--accent); stroke-width: 2.3px; stroke-opacity: 1; }
 .atlas-legal { stroke-dasharray: 6 4; }
-.atlas-node { --node-color: var(--accent); display: flex; align-items: center; gap: .55rem; border: 1px solid var(--rule); border-left: 4px solid var(--node-color); border-radius: .65rem; padding: .55rem .62rem; background: var(--surface); text-align: left; box-shadow: 0 3px 12px #28130c14; transition: left 170ms ease, top 170ms ease, box-shadow 150ms ease; animation: atlas-in 170ms ease both; }
+.atlas-node { --node-color: var(--accent); display: flex; align-items: center; gap: .55rem; border: 1px solid var(--rule); border-left: 4px solid var(--node-color); border-radius: .65rem; padding: .55rem .62rem; background: var(--surface); text-align: left; box-shadow: 0 3px 12px #102f541a; transition: left 170ms ease, top 170ms ease, box-shadow 150ms ease; animation: atlas-in 170ms ease both; }
 .atlas-node .atlas-node-icon { color: var(--node-color); }
 .atlas-node > svg { flex: none; }
 .atlas-node > span { flex: 1; min-width: 0; }
@@ -94,3 +94,15 @@
 @media (prefers-reduced-motion: reduce) {
   .atlas-panel * { animation: none !important; transition: none !important; }
 }
+
+.atlas-research-brief { padding: .95rem; margin-block: .7rem; border: 1px solid #b9d5f3; border-radius: .75rem; background: #eff7ff; color: #142f50; }
+.atlas-research .atlas-research-kicker { margin: 0 0 .25rem; color: #265a93; font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.atlas-research-brief h4 { margin: 0; font-size: 1rem; }
+.atlas-research-brief h4 span { font-weight: 550; color: #385878; }
+.atlas-research-findings { display: grid; gap: .65rem; margin-block: .75rem; }
+.atlas-research-finding { padding: .75rem; border-radius: .55rem; border: 1px solid #d1e1f7; background: #fcfdff; }
+.atlas-research-finding h5 { margin: 0; font-size: .9rem; font-weight: 750; }
+.atlas-research .atlas-research-finding p { color: #253c58; line-height: 1.6; }
+.atlas-research-finding a { display: inline-flex; align-items: center; gap: .25rem; font-size: .75rem; }
+.atlas-research-brief > p:last-child { color: #385878; }
+.atlas-research .atlas-research-finding a { color: #174a8e; }

@@ -1,12 +1,12 @@
 .home {
-  --story-rule: #dcba88;
-  --story-shadow: #67341e19;
+  --story-rule: #a9c3e4;
+  --story-shadow: #11376422;
   padding-bottom: clamp(3rem, 6vw, 6rem);
 }
 
 :root.dark .home {
-  --story-rule: #795637;
-  --story-shadow: #13090445;
+  --story-rule: #526f91;
+  --story-shadow: #05122555;
 }
 
 .home .hero {

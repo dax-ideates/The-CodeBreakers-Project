@@ -24,6 +24,15 @@ TOPICS = {
     "appeals": "Appeals and dispute resolution",
     "compliance": "Regulatory duties and penalties",
 }
+PUBLIC_QUESTIONS = {
+    "tenancy": "What should a renter check about holding, deductions, or return of a security deposit?",
+    "employment": "What workplace protections should a worker check, and where can they find official guidance?",
+    "notice": "How can a reader verify a notice requirement, its deadline, and what starts the clock?",
+    "finance": "How can a reader check what fees are allowed or disclosed and when payment is due?",
+    "privacy": "How can a reader check their options for access to or correction of records?",
+    "appeals": "Where can a reader find the official review or appeal process and its deadlines?",
+    "compliance": "How can a reader identify the relevant regulator, obligations, and any official penalty guidance?",
+}
 JURISDICTIONS = {
     "india": "India",
     "odisha": "Odisha, India",
@@ -39,10 +48,17 @@ class ResearchRequest(AtlasRequest):
     jurisdiction: Literal["india", "odisha", "delhi", "maharashtra", "tamil-nadu", "karnataka"]
 
 
+class PublicFinding(Contract):
+    heading: Label
+    answer: str = Field(min_length=30, max_length=650)
+    source_url: str = Field(max_length=1500)
+
+
 class PublicResearch(Contract):
     topic: Label
     jurisdiction: Label
-    ideas: list[Label] = Field(max_length=4)
+    ideas: list[Label] = Field(max_length=3)
+    findings: list[PublicFinding] = Field(min_length=1, max_length=3)
     sources: list[str] = Field(max_length=5)
 
 
@@ -64,16 +80,23 @@ def _public_link(value):
         return False
 
 
-def _answers(key, topic, jurisdiction):
+def _answers(key, topic_id, jurisdiction):
+    topic = TOPICS[topic_id]
     task = (f"Public legal research topic: {topic}. Jurisdiction: {jurisdiction}. "
-            "Use publicly accessible government or regulator publications where possible. "
-            "Return up to four short names of related legal topics a reader could look for, "
-            "without advising on any individual case or claiming any rule applies to it.")
+            f"Reader question: {PUBLIC_QUESTIONS[topic_id]} "
+            "Answer the question directly with up to three distinct, practical findings, "
+            "not just topic names or directions to visit a website. In each finding, "
+            "give a short heading and two or three plain-language sentences explaining the "
+            "rule or official process and any important conditions. Use current official "
+            "public sources. Provide one exact URL you actually used per finding as source_url. "
+            "Distinguish state from national guidance and a proposal from an effective rule. "
+            "Do not guess deadlines or advise on individual cases. If you cannot substantiate "
+            "any findings from a source, return an empty findings array. No Markdown.")
     try:
         with httpx.stream(
             "POST", "https://api.olostep.com/v1/answers", timeout=32,
             headers={"Authorization": f"Bearer {key}"},
-            json={"task": task, "json_format": {"topics_to_explore": [""]}},
+            json={"task": task, "json_format": {"findings": [{"heading": "", "answer": "", "source_url": ""}]}},
         ) as response:
             if response.status_code == 429:
                 raise AtlasError(429, "Olostep rate limit reached. Try again later.")
@@ -84,22 +107,36 @@ def _answers(key, topic, jurisdiction):
                 if len(body) > 256_000:
                     raise ValueError("Answer exceeded size limit")
         answer = json.loads(body)["result"]
-        ideas = json.loads(answer["json_content"])["topics_to_explore"]
+        entries = json.loads(answer["json_content"])["findings"]
         sources = answer["sources"]
-        if not isinstance(sources, list) or not isinstance(ideas, list):
+        if not isinstance(sources, list) or not isinstance(entries, list):
             raise ValueError("Invalid public research")
-        verified_links = list(dict.fromkeys(url for url in sources if _public_link(url)))[:5]
-        if not verified_links:
-            raise ValueError("No public source URLs")
-        ideas = list(dict.fromkeys(
-            idea.strip() for idea in ideas if isinstance(idea, str)
-            and 0 < len(idea.strip()) <= 100 and idea.strip().upper() != "NOT_FOUND"
-        ))[:4]
-        return PublicResearch(topic=topic, jurisdiction=jurisdiction, ideas=ideas, sources=verified_links)
+        reported_sources = {url for url in sources if _public_link(url)}
+        findings = []
+        seen = set()
+        for item in entries[:12]:
+            try:
+                finding = PublicFinding.model_validate(item)
+            except ValueError:
+                continue
+            label = finding.heading.casefold()
+            if (finding.source_url not in reported_sources or label in seen
+                    or label == "not_found" or finding.answer.upper() == "NOT_FOUND"):
+                continue
+            seen.add(label)
+            findings.append(finding)
+            if len(findings) == 3:
+                break
+        if not findings:
+            raise ValueError("No findings with reported public sources")
+        links = list(dict.fromkeys(finding.source_url for finding in findings))
+        return PublicResearch(topic=topic, jurisdiction=jurisdiction,
+                              ideas=[finding.heading for finding in findings],
+                              findings=findings, sources=links)
     except httpx.TimeoutException:
         raise AtlasError(504, "Public research timed out. Your Atlas is still available.") from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        raise AtlasError(502, "Olostep could not return usable public sources.") from None
+        raise AtlasError(502, "Olostep did not return an answer with usable public sources.") from None
 
 
 def _reserve_daily_request(directory, document_id, now):
@@ -119,7 +156,7 @@ def _reserve_daily_request(directory, document_id, now):
 def research(request):
     visualization.authorize(request)
     directory = visualization.CACHE_DIR / "public-research"
-    path = directory / f"v1-{request.topic}-{request.jurisdiction}.json"
+    path = directory / f"v2-{request.topic}-{request.jurisdiction}.json"
     with _history_lock(path):
         now = time()
         try:
@@ -135,6 +172,6 @@ def research(request):
             raise AtlasError(503, "Public research is unavailable without a server Olostep key.")
         _reserve_daily_request(directory, request.document_id, now)
         _atomic_write(path, {"timestamp": now})
-        result = _answers(key, TOPICS[request.topic], JURISDICTIONS[request.jurisdiction])
+        result = _answers(key, request.topic, JURISDICTIONS[request.jurisdiction])
         _atomic_write(path, ResearchCache(timestamp=now, result=result).model_dump(mode="json"))
         return result

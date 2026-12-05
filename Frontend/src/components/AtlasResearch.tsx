@@ -73,7 +73,7 @@ export function AtlasResearch({ document, language, graph, onChoose }: {
 
   return <details className="atlas-research">
     <summary><Compass size={18} /> Explore beyond this document</summary>
-    <p>Search public sources for ideas about which existing Atlas topics to open. Public findings don’t determine which rules apply to this document.</p>
+    <p>Get a plain-language answer from public sources without leaving ClearClause. This is general information, not a finding about your document.</p>
     <div className="atlas-research-form">
       <label>Public topic
         <select className="field" value={topic} disabled={busy} onChange={event => { setTopic(event.target.value); setResult(null); setError(''); }}>
@@ -90,18 +90,27 @@ export function AtlasResearch({ document, language, graph, onChoose }: {
     {topicLabel && <p aria-live="polite">Sent to Olostep when you search: <strong>{topicLabel}</strong> · <strong>{jurisdictionLabel}</strong></p>}
     <button type="button" className="atlas-action" disabled={!topicLabel || busy} onClick={() => void search()}>
       {busy && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
-      {busy ? 'Searching public sources…' : 'Search public sources'}
+      {busy ? 'Reading public sources…' : 'Get public answer'}
     </button>
     {error && <p role="alert" className="feedback-error">{error}</p>}
     {result && <div className="atlas-research-results" aria-live="polite">
-      {!!result.ideas.length && <p><strong>Topics found on the web</strong> · {result.ideas.join(' · ')}</p>}
-      <h4>Public web sources</h4>
-      <ul>{result.sources.map(source => {
-        const href = safeWebUrl(source);
-        return href && <li key={href}><a href={href} target="_blank" rel="noopener noreferrer">
-          {href} <ArrowUpRight size={13} />
-        </a></li>;
-      })}</ul>
+      <div className="atlas-research-brief">
+        <p className="atlas-research-kicker">Public answer · Powered by Olostep</p>
+        <h4>{result.topic} <span>· {result.jurisdiction}</span></h4>
+        <div className="atlas-research-findings">
+          {result.findings.map(finding => {
+            const href = safeWebUrl(finding.source_url);
+            return <article key={finding.heading} className="atlas-research-finding">
+              <h5>{finding.heading}</h5>
+              <p>{finding.answer}</p>
+              {href && <a href={href} target="_blank" rel="noopener noreferrer">
+                {new URL(href).hostname} <ArrowUpRight size={13} aria-hidden="true" />
+              </a>}
+            </article>;
+          })}
+        </div>
+        <p>Check the cited source for current rules and exceptions. Your document evidence stays separate.</p>
+      </div>
       <h4>Suggested existing Atlas nodes</h4>
       {matches.length ? <div className="atlas-inspector-actions">{matches.map(node =>
         <button type="button" className="atlas-action" key={node.id} onClick={() => onChoose(node)}>

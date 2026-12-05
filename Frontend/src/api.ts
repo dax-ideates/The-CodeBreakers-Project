@@ -120,8 +120,11 @@ export async function requestAtlasResearch(document: IndexedDocument, language: 
   const result = await post('/atlas/research', JSON.stringify({
     document_id, conversation_id, language, topic, jurisdiction,
   }), { 'Content-Type': 'application/json' }) as ResearchResult | null;
-  if (!Array.isArray(result?.ideas) || !Array.isArray(result?.sources)) {
-    throw new Error('The API did not return usable public research.');
+  if (!Array.isArray(result?.ideas) || !Array.isArray(result?.sources) ||
+      !Array.isArray(result?.findings) || !result.findings.length ||
+      result.findings.some(finding => !finding || typeof finding.heading !== 'string' ||
+        typeof finding.answer !== 'string' || typeof finding.source_url !== 'string')) {
+    throw new Error('The API did not return a usable public answer. If you just updated ClearClause, restart FastAPI.');
   }
   return result;
 }

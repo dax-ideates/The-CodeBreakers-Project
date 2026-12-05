@@ -59,5 +59,6 @@ export interface ResearchResult {
   topic: string;
   jurisdiction: string;
   ideas: string[];
+  findings: { heading: string; answer: string; source_url: string }[];
   sources: string[];
 }
