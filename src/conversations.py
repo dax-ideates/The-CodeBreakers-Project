@@ -1,17 +1,22 @@
-"""Persistent JSON conversations for the local ClearClause backend."""
+"""Persistent JSON conversations on local disk or private object storage."""
 
 import json
 import os
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from dotenv import dotenv_values
 
+from .config import hosted
+from .object_storage import StorageConflict, StorageError, object_storage
+
 ROOT = Path(__file__).resolve().parents[1]
+_MAX_HOSTED_HISTORY_BYTES = 20 * 1024 * 1024
 ACCEPTED_STATUSES = {"citations_resolved", "insufficient_evidence", "no_evidence",
                      "needs_clarification"}
 
@@ -22,6 +27,10 @@ class HistoryError(RuntimeError):
 
 class HistoryAccessError(PermissionError):
     """The supplied owner or document does not match the conversation."""
+
+
+class HistoryConflictError(HistoryError):
+    """Another request saved a newer revision of the hosted history."""
 
 
 def _now():
@@ -111,11 +120,42 @@ def _read_history(path, document_id, user_id):
         raise FileNotFoundError("Conversation not found") from None
     except (OSError, ValueError, RecursionError):
         raise HistoryError("Conversation history could not be read or is damaged.") from None
+    _check_access(data, document_id, user_id)
+    return data
+
+
+def _check_access(data, document_id, user_id):
     if data.get("user_id") != user_id:
         raise HistoryAccessError("Conversation access denied.")
     if document_id is not None and data["document_id"] != document_id:
         raise HistoryAccessError("Conversation belongs to a different document.")
-    return data
+
+
+def _history_key(conversation_id):
+    return f"clearclause/conversations/{conversation_id}.json"
+
+
+def _read_hosted_history(conversation_id, document_id, user_id):
+    try:
+        raw, version = object_storage().read(_history_key(conversation_id), _MAX_HOSTED_HISTORY_BYTES)
+        data = json.loads(raw)
+        _validate_history(data, conversation_id)
+    except (StorageError, ValueError, RecursionError):
+        raise HistoryError("Conversation history could not be read or is damaged.") from None
+    _check_access(data, document_id, user_id)
+    return data, version
+
+
+def _write_hosted_history(conversation_id, version, data):
+    try:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        if len(raw) > _MAX_HOSTED_HISTORY_BYTES:
+            raise HistoryError("Conversation history exceeds the hosted storage limit.")
+        object_storage().write_version(_history_key(conversation_id), raw, version)
+    except StorageConflict:
+        raise HistoryConflictError("Conversation changed. Try again.") from None
+    except (StorageError, UnicodeError):
+        raise HistoryError("Conversation history could not be saved.") from None
 
 
 def _atomic_write(path, data):
@@ -181,7 +221,10 @@ def create_conversation(document_id: str, *, user_id: str | None = None) -> str:
     data = {"conversation_id": conversation_id, "document_id": document_id,
             "user_id": user_id, "created_at": now, "updated_at": now, "messages": []}
     _validate_history(data, conversation_id)
-    _atomic_write(_history_path(conversation_id), data)
+    if hosted():
+        _write_hosted_history(conversation_id, None, data)
+    else:
+        _atomic_write(_history_path(conversation_id), data)
     return conversation_id
 
 
@@ -194,27 +237,33 @@ def load_history(conversation_id: str, *, document_id: str | None = None,
 
 @contextmanager
 def _locked_history(conversation_id, *, document_id=None, user_id=None):
+    if hosted():
+        conversation_id = _uuid(conversation_id)
+        data, version = _read_hosted_history(conversation_id, document_id, user_id)
+        yield partial(_write_hosted_history, conversation_id, version), data
+        return
+
     path = _history_path(conversation_id)
     if not path.is_file():
         raise FileNotFoundError("Conversation not found")
     with _history_lock(path):
-        yield path, _read_history(path, document_id, user_id)
+        yield partial(_atomic_write, path), _read_history(path, document_id, user_id)
 
 
-def _append_history(path, history, messages):
+def _append_history(write_history, history, messages):
     if not isinstance(messages, list) or not messages or len(messages) % 2:
         raise ValueError("Supply one or more complete user and assistant message pairs")
     updated = {**history, "updated_at": _now(), "messages": history["messages"] + messages}
-    _validate_history(updated, path.stem)
-    _atomic_write(path, updated)
+    _validate_history(updated, history["conversation_id"])
+    write_history(updated)
     return updated
 
 
 def save_history(conversation_id: str, messages: list[dict], *,
                  document_id: str | None = None, user_id: str | None = None) -> dict:
     """Append complete validated message pairs and return the updated record."""
-    with _locked_history(conversation_id, document_id=document_id, user_id=user_id) as (path, history):
-        return _append_history(path, history, messages)
+    with _locked_history(conversation_id, document_id=document_id, user_id=user_id) as (write_history, history):
+        return _append_history(write_history, history, messages)
 
 
 def select_recent_history(messages: list[dict], *, max_messages: int = 10,

@@ -26,6 +26,16 @@ npm ci
 npm run dev
 ```
 
-Open [the local frontend](http://127.0.0.1:5173). Vite forwards `/upload` and `/chat` to FastAPI on port 8000. Upload a text-based PDF up to 20 MB, then ask a question. Citation links open the indicated page in the locally selected PDF when the source belongs to that document.
+Open [the local frontend](http://127.0.0.1:5173). Vite forwards `/api/upload` and `/api/chat` to the FastAPI routes `/upload` and `/chat` on port 8000. Upload a text-based PDF up to 20 MB, then ask a question. Citation links open the indicated page in the locally selected PDF when the source belongs to that document.
 
-Run `npm run build` from `Frontend` to type-check and produce the static frontend in `dist/`. For direct calls to another FastAPI origin, set `VITE_API_BASE_URL` in `Frontend/.env.local` before starting Vite or building, and configure FastAPI to allow the frontend origin. Vite settings are public. Keep API credentials in the backend's root `.env`.
+Run `npm run build` from `Frontend` to type-check and produce the static frontend in `dist/`. To point standalone Vite at a different FastAPI origin, set `CLEARCLAUSE_LOCAL_API_URL` in `Frontend/.env.local` before starting Vite. Keep API credentials in the backend's root `.env`.
+
+## Vercel Services
+
+The public Vite service serves the site at `/`. Its API functions forward requests to the private FastAPI container using the injected `CLEARCLAUSE_API_URL` binding. Small PDFs use `/api/upload`. Above 4 MiB, the browser uses `/api/upload/prepare` to obtain a short-lived private-bucket upload URL and `/api/upload/complete` to index the file after the transfer. This preserves the 20 MB limit while keeping Vercel Function requests below the platform's 4.5 MB cap.
+
+From the Vercel project dashboard, set `GEMINI_API_KEY` and `GEMINI_MODEL`, plus the `CHROMA_*` and `CLEARCLAUSE_S3_*` settings in the [root example](../.env.example). Use a Chroma Cloud database for the index. The backend uses both `clearclause/uploads/` and `clearclause/conversations/` in a private S3-compatible bucket. For Cloudflare R2, set the S3 API endpoint and use region `auto`. The container downloads the two public models at build time.
+
+Set bucket CORS to allow `PUT` from the exact site origins you will use, with the `Content-Type` and `If-None-Match` request headers. Expire objects under `clearclause/uploads/` after one day to clean up interrupted uploads. Conversation records use the separate `clearclause/conversations/` prefix and survive across backend instances.
+
+With Docker running and the development environment variables configured, run `vercel dev` in PowerShell from the repository root to launch both services. Test a small PDF and a PDF above 4 MiB, then ask a question and a follow-up for each. For a project connected to Git, deploy the branch as a preview and repeat the same checks on the preview URL.

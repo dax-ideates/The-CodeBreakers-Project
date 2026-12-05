@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from . import LLM
 from .citations import resolve_citations, validate_citations
 from .context_builder import build_context
-from .conversations import ACCEPTED_STATUSES, HistoryError, _append_history, _locked_history, _uuid
+from .conversations import ACCEPTED_STATUSES, HistoryConflictError, HistoryError, _append_history, _locked_history, _uuid
 from .prompts import REWRITE_INSTRUCTIONS, build_prompt, build_rewrite_prompt
 
 logger = logging.getLogger(__name__)
@@ -208,7 +208,7 @@ def answer_question(
     request_id = _uuid(request_id) if request_id is not None else str(uuid4())
     options = {"query": query, "language": language, "top_k": top_k, "retrieval": retrieval,
                "regenerate_citations": bool(regenerate_citations)}
-    with _locked_history(conversation_id, document_id=document_id, user_id=user_id) as (path, history):
+    with _locked_history(conversation_id, document_id=document_id, user_id=user_id) as (write_history, history):
         existing = _replay(history, request_id, options)
         identifiers = {"conversation_id": conversation_id, "request_id": request_id}
         if existing is not None:
@@ -234,7 +234,9 @@ def answer_question(
              "status": result["status"]},
         ]
         try:
-            _append_history(path, history, messages)
+            _append_history(write_history, history, messages)
+        except HistoryConflictError:
+            raise
         except HistoryError:
             raise HistoryWriteError(result, messages) from None
         return {**result, "history_saved": True}

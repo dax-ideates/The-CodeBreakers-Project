@@ -1,4 +1,5 @@
 from .store import model, collection     #store is that store.py
+from .config import hosted
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
 
@@ -12,7 +13,7 @@ def semantic_search(question, top_k=5, *, document_id=None):
     if top_k <= 0 or collection.count() == 0:
         return []
 
-    query_vector = model.encode(question)               #query vector is an array. fir to search from hugging face, we must give it a list
+    query_vector = model.encode(question, normalize_embeddings=True) if hosted() else model.encode(question)
 
     results = collection.query(                         #collection.query searches the database from chromaDB
         query_embeddings=[query_vector.tolist()],           #ChromaDB supports searching multiple questions simultaneously.
@@ -33,10 +34,25 @@ def semantic_search(question, top_k=5, *, document_id=None):
 
     return formatted_results                    #BONUS: CHROMADB alr gives you ranked results
 
+def _keyword_records(document_id):
+    where = _document_filter(document_id)
+    if not hosted():
+        return collection.get(where=where)
+
+    records = {"ids": [], "documents": [], "metadatas": []}
+    page_size = 200
+    while True:
+        page = collection.get(where=where, limit=page_size, offset=len(records["ids"]))
+        for key in records:
+            records[key].extend(page[key])
+        if len(page["ids"]) < page_size:
+            return records
+
+
 def keyword_search(query, top_k=5, *, document_id=None):
     if top_k <= 0:
         return []
-    res_dic = collection.get(where=_document_filter(document_id))
+    res_dic = _keyword_records(document_id)
     documents= res_dic["documents"]
     if not documents:
         return []

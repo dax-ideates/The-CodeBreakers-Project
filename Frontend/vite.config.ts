@@ -1,14 +1,18 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-const proxy = {
-  '/upload': 'http://127.0.0.1:8000',
-  '/chat': 'http://127.0.0.1:8000',
-};
-
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  server: { proxy },
-  preview: { proxy },
+export default defineConfig(({ mode }) => {
+  const { CLEARCLAUSE_LOCAL_API_URL } = loadEnv(mode, '.', 'CLEARCLAUSE_LOCAL_');
+  const proxy = {
+    '^/api/(upload(?:/(?:prepare|complete))?|chat)(\\?|$)': {
+      target: CLEARCLAUSE_LOCAL_API_URL || 'http://127.0.0.1:8000',
+      rewrite: (path: string) => path.slice('/api'.length),
+    },
+  };
+  return {
+    plugins: [react(), tailwindcss()],
+    server: { proxy },
+    preview: { proxy },
+  };
 });

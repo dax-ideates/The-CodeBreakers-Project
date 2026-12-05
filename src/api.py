@@ -3,7 +3,9 @@ from fastapi import HTTPException
 from typing import Optional
 from src.LLM import chat_turn
 from fastapi import UploadFile, File
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -15,7 +17,9 @@ from src.LLM import (
     LLMConnectionError
 )
 
-from src.conversations import HistoryError, HistoryAccessError
+from src.config import hosted
+from src.conversations import HistoryConflictError, HistoryError, HistoryAccessError
+from src.object_storage import StorageError, object_storage
 
 import logging
 
@@ -26,7 +30,7 @@ from src.conversations import create_conversation
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "data" / "uploads"
 
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_PDF_BYTES = 20 * 1024 * 1024
 
 app = FastAPI(
     title="ClearClause API",
@@ -47,7 +51,17 @@ app.add_middleware(
 )
 
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, UUID4, field_validator
+
+
+class PrepareUpload(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0, le=MAX_PDF_BYTES, strict=True)
+
+
+class CompleteUpload(BaseModel):
+    upload_id: UUID4
+    filename: str = Field(min_length=1, max_length=255)
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
@@ -88,6 +102,8 @@ def health_check():
    
 @app.post("/chat")
 def chat(request: ChatRequest):
+    if hosted() and not request.conversation_id:
+        raise HTTPException(400, "A conversation ID is required for hosted chat")
 
     try:
         result = chat_turn(
@@ -124,6 +140,9 @@ def chat(request: ChatRequest):
     except LLMError:
         raise HTTPException(502, "AI failed to generate a response")
 
+    except HistoryConflictError:
+        raise HTTPException(409, "Conversation changed while answering. Please retry.")
+
     except HistoryError:
         raise HTTPException(500, "Conversation storage error")
 
@@ -131,43 +150,87 @@ def chat(request: ChatRequest):
         logger.exception("Unexpected chat failure")
         raise HTTPException(500, "Unexpected server error")
     
-@app.post("/upload")
-def upload_document(file: UploadFile = File(...)):
+def _validate_filename(filename):
+    if not filename or not filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files are supported")
 
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF files are supported"
-        )
 
-    contents = file.file.read(20 * 1024 * 1024 + 1)
+@contextmanager
+def _pdf_path():
+    if hosted():
+        with TemporaryDirectory(prefix="clearclause-") as directory:
+            yield Path(directory) / "document.pdf"
+    else:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        yield UPLOAD_DIR / f"{uuid4()}.pdf"
 
-    if len(contents) > 20 * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail="PDF exceeds 20 MB limit"
-        )
 
+def _index_upload(filename, contents):
+    if len(contents) > MAX_PDF_BYTES:
+        raise HTTPException(413, "PDF exceeds 20 MB limit")
     if not contents.startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid PDF file"
-        )
+        raise HTTPException(400, "Invalid PDF file")
 
-    path = UPLOAD_DIR / f"{uuid4()}.pdf"
-
-    path.write_bytes(contents)
-
-    document_id = document_id_for_pdf(path)
-
-    chunk_count = index_document(path)
-
-    conversation_id = create_conversation(document_id)
-
+    with _pdf_path() as path:
+        path.write_bytes(contents)
+        document_id = document_id_for_pdf(path)
+        chunk_count = index_document(path)
+    try:
+        conversation_id = create_conversation(document_id)
+    except HistoryError:
+        raise HTTPException(503, "Conversation storage is temporarily unavailable") from None
     return {
-        "filename": file.filename,
+        "filename": filename,
         "document_id": document_id,
         "conversation_id": conversation_id,
         "chunk_count": chunk_count,
-        "status": "indexed"
+        "status": "indexed",
     }
+
+
+@app.post("/upload")
+def upload_document(file: UploadFile = File(...)):
+    _validate_filename(file.filename)
+    return _index_upload(file.filename, file.file.read(MAX_PDF_BYTES + 1))
+
+
+def _upload_key(upload_id):
+    return f"clearclause/uploads/{upload_id}.pdf"
+
+
+@app.post("/upload/prepare")
+def prepare_upload(request: PrepareUpload):
+    _validate_filename(request.filename)
+    if not hosted():
+        return {"transport": "multipart"}
+
+    upload_id = uuid4()
+    try:
+        url = object_storage().upload_url(_upload_key(upload_id), request.size)
+    except StorageError:
+        raise HTTPException(503, "PDF upload storage is temporarily unavailable") from None
+    return {"transport": "direct", "upload_id": str(upload_id), "url": url}
+
+
+@app.post("/upload/complete")
+def complete_upload(request: CompleteUpload):
+    if not hosted():
+        raise HTTPException(404, "Direct uploads are unavailable on this server")
+    _validate_filename(request.filename)
+    key = _upload_key(request.upload_id)
+    try:
+        storage = object_storage()
+        contents, _ = storage.read(key, MAX_PDF_BYTES)
+    except FileNotFoundError:
+        raise HTTPException(404, "Upload not found. Upload the PDF again.") from None
+    except ValueError:
+        raise HTTPException(413, "PDF exceeds 20 MB limit") from None
+    except StorageError:
+        raise HTTPException(503, "PDF upload storage is temporarily unavailable") from None
+
+    result = _index_upload(request.filename, contents)
+    try:
+        storage.remove(key)
+    except StorageError:
+        logger.warning("Could not remove a staged PDF.")
+    return result
