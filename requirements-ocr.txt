@@ -1,0 +1,3 @@
+# Optional scanned-PDF pixels; install Tesseract + eng data separately.
+numpy
+opencv-python-headless
