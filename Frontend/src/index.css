@@ -7,36 +7,36 @@
 }
 
 :root {
-  --canvas: #faf2e6;
-  --surface: #fffaf2;
-  --ink: #38251e;
-  --muted: #694d42;
-  --rule: #e6cebc;
-  --accent: #a03923;
-  --action: #a1341c;
-  --action-hover: #822817;
-  --on-action: #fffaf2;
-  --tint: #f7dfd2;
-  --link-tint: #fae9c6;
-  --focus: #98351e;
-  --field: #fff5e9;
+  --canvas: #fffdf8;
+  --surface: #ffffff;
+  --ink: #122943;
+  --muted: #405971;
+  --rule: #b8cede;
+  --accent: #14568a;
+  --action: #185a90;
+  --action-hover: #114470;
+  --on-action: #ffffff;
+  --tint: #e1effa;
+  --link-tint: #e6ebfc;
+  --focus: #155fa4;
+  --field: #f5f9fc;
   color-scheme: light;
 }
 
 :root.dark {
-  --canvas: #241914;
-  --surface: #33231c;
-  --ink: #fff1e5;
-  --muted: #e6cabb;
-  --rule: #62483c;
-  --accent: #ffb39a;
-  --action: #ffa888;
-  --action-hover: #ffc5ad;
-  --on-action: #301a12;
-  --tint: #4a2d23;
-  --link-tint: #493726;
-  --focus: #ffc56b;
-  --field: #2a1c16;
+  --canvas: #101d34;
+  --surface: #172a42;
+  --ink: #eff7ff;
+  --muted: #c1d3e6;
+  --rule: #405872;
+  --accent: #9cd2ff;
+  --action: #9ed4ff;
+  --action-hover: #c6e5ff;
+  --on-action: #11253b;
+  --tint: #203c56;
+  --link-tint: #293954;
+  --focus: #a9d8ff;
+  --field: #122339;
   color-scheme: dark;
 }
 
@@ -156,11 +156,23 @@ main:focus { outline: none; }
     --canvas: #fff;
     --surface: #fff;
     --field: #fff;
-    --ink: #38251e;
-    --muted: #694d42;
+    --ink: #122943;
+    --muted: #405971;
     color-scheme: light;
   }
 }
 
 .date-track { display: flex; overflow-x: auto; gap: .75rem; padding: .5rem; }
 .date-track li { flex: 0 0 min(18rem, 85%); padding: .75rem; background: var(--field); border: 1px solid var(--rule); border-radius: .5rem; overflow-wrap: anywhere; }
+
+html { min-height: 100%; background: linear-gradient(180deg, var(--canvas) 4%, #e6f4ff 48%, #83cafa 100%) fixed; }
+html.dark { background: linear-gradient(180deg, #101c31, #153657) fixed; }
+body { isolation: isolate; }
+body::before { content: ''; pointer-events: none; position: fixed; z-index: -1; inset: 0; background: radial-gradient(ellipse at 0% 78%, #8798ee55, transparent 24%), radial-gradient(ellipse at 100% 68%, #50b8ff66, transparent 22%); }
+@media (prefers-reduced-motion: no-preference) {
+  body::before { animation: edge-drift 24s ease-in-out infinite alternate; }
+  body:has(.workspace:not([hidden] *))::before { animation-duration: 96s; }
+  @keyframes edge-drift { from { opacity: .4; } to { opacity: .85; } }
+}
+.chat-panel [role=log] { max-height: 55vh; overflow-y: auto; }
+@media (min-width: 701px) { .workspace.layout { width: min(100% - 3rem, 82rem); } }
