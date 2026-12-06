@@ -169,31 +169,45 @@ html { min-height: 100%; background: linear-gradient(180deg, var(--canvas) 4%, #
 html.dark { background: linear-gradient(180deg, #101c31, #153657) fixed; }
 body { isolation: isolate; }
 body::before {
+  --wash: #c3fff0;
+  --water: #43b6db;
+  --edge: #92e8e3;
+  --travel: 5.5vw;
+  --duration: 16s;
   content: '';
   position: fixed;
-  inset: 0 -2rem;
+  inset: 0 -8vw;
   z-index: -1;
   pointer-events: none;
-  opacity: .65;
   background:
-    radial-gradient(ellipse at 7% 77%, #8798ee55, transparent 28%),
-    radial-gradient(ellipse at 93% 68%, #50b8ff66, transparent 26%);
+    radial-gradient(ellipse 37% 29% at 19% 83%, var(--wash), transparent 85%),
+    radial-gradient(ellipse 45% 33% at 75% 98%, var(--water), transparent 92%),
+    radial-gradient(ellipse 27% 32% at 81% 70%, var(--edge), transparent 90%);
+}
+
+.dark body::before {
+  --wash: #236575;
+  --water: #194d78;
+  --edge: #205769;
 }
 
 body:has(.workspace:not([hidden] *))::before {
-  opacity: .35;
-  --drift-distance: .35rem;
-  --drift-duration: 96s;
+  --travel: 2.5vw;
+  --duration: 24s;
+  opacity: .42;
+  background:
+    radial-gradient(ellipse 23% 31% at 13% 80%, var(--wash), transparent 90%),
+    radial-gradient(ellipse 24% 33% at 88% 88%, var(--water), transparent 90%);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   body::before {
-    animation: edge-drift var(--drift-duration, 56s) ease-in-out infinite alternate;
+    animation: water-wash var(--duration) cubic-bezier(.37, 0, .63, 1) -4s infinite alternate;
   }
 
-  @keyframes edge-drift {
-    from { transform: translateX(calc(-1 * var(--drift-distance, 1rem))); }
-    to { transform: translateX(var(--drift-distance, 1rem)); }
+  @keyframes water-wash {
+    from { transform: translateX(calc(-1 * var(--travel))); }
+    to { transform: translateX(var(--travel)); }
   }
 }
 .chat-panel [role=log] { max-height: 55vh; overflow-y: auto; }
