@@ -6,7 +6,7 @@ import tempfile
 import warnings
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -44,6 +44,7 @@ def main():
         assert caught[0].message.reasons == {3: "unreadable"}
         captured = []
         store = ModuleType("src.store")
+        store.collection = SimpleNamespace(get=lambda **kwargs: {"ids": []})
         store.generate_embeddings = lambda chunks: [[0.0] for _ in chunks]
         store.store_chunks = lambda chunks, vectors, **kwargs: captured.extend(chunks)
         with patch.dict(sys.modules, {"src.store": store}), \

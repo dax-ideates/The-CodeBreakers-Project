@@ -129,6 +129,92 @@ class ChatIntegrationTests(unittest.TestCase):
              "metadata": {"document_id": "contract-b", "source": "other.pdf", "page": 1}},
         ]
 
+    def test_history_recall_uses_prior_user_words_and_can_be_replayed(self):
+        LLM.chat_turn("Can a District Judge disclose authentication records and fingerprints?",
+                      self.conversation, generate=lambda _: "Earlier answer [S1]")
+        self.search.reset_mock()
+        recall = Mock(return_value='{"message":1,"quotes":["authentication records","fingerprints"]}')
+        question = "What were the two things I asked to disclose, in the order I mentioned them?"
+        request_id = str(uuid4())
+        result = LLM.chat_turn(question, self.conversation, request_id=request_id, generate=recall)
+        replay = LLM.chat_turn(question, self.conversation, request_id=request_id, generate=recall)
+        self.assertEqual(result, replay)
+        self.assertEqual(result["status"], "history_recalled")
+        self.assertTrue(result["history_saved"])
+        self.assertEqual(result["citations"], {})
+        self.assertLess(result["answer"].index("authentication records"), result["answer"].index("fingerprints"))
+        self.assertIn("From your earlier message:", result["answer"])
+        self.assertNotIn("Earlier answer", recall.call_args.args[0])
+        recall.assert_called_once()
+        self.search.assert_not_called()
+
+    def test_implicit_recall_after_no_chunks_or_model_abstention(self):
+        LLM.chat_turn("Can both authentication records and fingerprints be disclosed?",
+                      self.conversation, generate=lambda _: "Earlier answer [S1]")
+        for no_chunks in (True, False):
+            with self.subTest(no_chunks=no_chunks):
+                self.search.side_effect = (lambda *args, **kwargs: []) if no_chunks else self._search
+                reply = '{"message":1,"quotes":["authentication records"]}'
+                generate = Mock(side_effect=[reply] if no_chunks else ["INSUFFICIENT_EVIDENCE", reply])
+                result = LLM.chat_turn("What was the first one?", self.conversation, generate=generate)
+                self.assertEqual(result["status"], "history_recalled")
+                self.assertEqual(generate.call_count, 1 if no_chunks else 2)
+
+    def test_history_recall_cannot_invent_or_reorder_quotes(self):
+        LLM.chat_turn("What about authentication records and fingerprints?",
+                      self.conversation, generate=lambda _: "invented prior claim [S1]")
+        for response in (
+            '{"message":1,"quotes":["invented prior claim"]}',
+            '{"message":1,"quotes":["fingerprints","authentication records"]}',
+            '{"message":2,"quotes":["authentication records"]}',
+            '{"message":1,"quotes":["authentication records"],"answer":"external fact"}',
+        ):
+            with self.subTest(response=response):
+                result = LLM.chat_turn("What did I mention earlier?", self.conversation,
+                                       generate=lambda _: response)
+                self.assertEqual(result["status"], "needs_clarification")
+                self.assertNotIn("invented prior claim", result["answer"])
+
+    def test_unrelated_and_mixed_questions_do_not_get_history_fallback(self):
+        LLM.chat_turn("What about authentication records and fingerprints?",
+                      self.conversation, generate=lambda _: "Document answer [S1]")
+        self.search.side_effect = None
+        self.search.return_value = []
+        generate = Mock()
+        for question in ("What is the capital of France?",
+                         "What were the two things I asked to disclose? For each, could a judge order it?"):
+            result = LLM.chat_turn(question, self.conversation, generate=generate)
+            self.assertEqual(result["status"], "no_evidence")
+        generate.assert_not_called()
+
+    def test_live_history_route_uses_separate_instructions_under_mock(self):
+        LLM.chat_turn("What about authentication records?",
+                      self.conversation, generate=lambda _: "Document answer [S1]")
+        with patch.object(LLM, "_generate", return_value='{"message":1,"quotes":["authentication records"]}') as model:
+            result = LLM.chat_turn("What did I mention earlier?", self.conversation)
+        from src.prompts import HISTORY_RECALL_INSTRUCTIONS
+        self.assertEqual(result["status"], "history_recalled")
+        self.assertEqual(model.call_args.args[1], HISTORY_RECALL_INSTRUCTIONS)
+
+    def test_chat_api_recall_preserves_document_scope(self):
+        from fastapi.testclient import TestClient
+        from src.api import app
+
+        LLM.chat_turn("Can you disclose authentication records and fingerprints?",
+                      self.conversation, generate=lambda _: "Document answer [S1]")
+        payload = {"document_id": "contract-a", "conversation_id": self.conversation,
+                   "question": "What were the two things I mentioned?"}
+        with TestClient(app) as client, patch.object(
+                LLM, "_generate", return_value='{"message":1,"quotes":["authentication records","fingerprints"]}'
+        ) as provider:
+            response = client.post("/chat", json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["status"], "history_recalled")
+            self.assertEqual(response.json()["citations"], {})
+            denied = client.post("/chat", json={**payload, "document_id": "contract-b"})
+            self.assertEqual(denied.status_code, 403)
+            provider.assert_called_once()
+
     def test_followup_uses_rewrite_and_turn_specific_citations(self):
         first = LLM.chat_turn("What is the notice period?", self.conversation,
                               generate=lambda _: "30 days [S1][S1]")

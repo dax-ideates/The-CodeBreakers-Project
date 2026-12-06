@@ -1,6 +1,7 @@
 export type Language = 'English' | 'Hindi' | 'Marathi';
 
 export interface IndexedDocument {
+  timeline?: { pages: number; skipped_pages?: Record<string, string>; events: { text: string; date: string | null; page: number; excerpt: string }[] };
   filename: string;
   document_id: string;
   conversation_id: string;
@@ -47,7 +48,8 @@ async function post(path: string, body: BodyInit, headers?: HeadersInit): Promis
       ? detail.map((issue) => issue?.msg).filter(Boolean).join(' · ')
       : '';
     throw new Error(
-      (typeof detail === 'string' && detail) ||
+      (typeof detail?.message === 'string' && detail.message) ||
+        (typeof detail === 'string' && detail) ||
         validation ||
         (response.status >= 500
           ? 'ClearClause is temporarily unavailable. Try again in a moment.'
@@ -57,10 +59,29 @@ async function post(path: string, body: BodyInit, headers?: HeadersInit): Promis
   return data;
 }
 
-export async function uploadPdf(file: File): Promise<IndexedDocument> {
+export async function uploadPdf(file: File, onStage?: (stage: string) => void): Promise<IndexedDocument> {
   const form = new FormData();
   form.append('file', file);
-  const result = (await post('/upload', form)) as Partial<IndexedDocument> | null;
+  const token = crypto.randomUUID?.();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  async function poll() {
+    try {
+      const response = await fetch(baseUrl + '/upload/progress/' + token, { signal: controller.signal, cache: 'no-store' });
+      const { stage } = await response.json();
+      if (!controller.signal.aborted && stage === 'reading') onStage?.('Reading pages…');
+      if (!controller.signal.aborted && stage === 'building') onStage?.('Building search index…');
+    } catch { /* The upload response remains authoritative. */ }
+    if (!controller.signal.aborted) timer = setTimeout(poll, 300);
+  }
+  if (token) timer = setTimeout(poll, 100);
+  let result: Partial<IndexedDocument> | null;
+  try {
+    result = await post(token ? '/upload?progress=' + token : '/upload', form) as Partial<IndexedDocument> | null;
+  } finally {
+    controller.abort();
+    clearTimeout(timer);
+  }
   if (
     result?.status !== 'indexed' ||
     !result.document_id ||

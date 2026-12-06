@@ -1,6 +1,11 @@
 """Turn orchestration for ClearClause's document-grounded backend."""
 
+from threading import Lock
+from collections import OrderedDict
+from time import perf_counter
+
 import hashlib
+import json
 import logging
 import re
 from pathlib import Path
@@ -10,20 +15,39 @@ from . import LLM
 from .citations import resolve_citations, validate_citations
 from .context_builder import build_context
 from .conversations import ACCEPTED_STATUSES, HistoryError, _append_history, _locked_history, _uuid
-from .prompts import REWRITE_INSTRUCTIONS, build_prompt, build_rewrite_prompt
+from .prompts import (HISTORY_RECALL_INSTRUCTIONS, REWRITE_INSTRUCTIONS, build_history_recall_prompt,
+                      build_prompt, build_rewrite_prompt)
 
 logger = logging.getLogger(__name__)
 _FOLLOW_UP = re.compile(
     r"\b(?:it|its|they|them|their|the former|the latter|mentioned earlier)\b"
     r"|\b(?:this|that)(?:\W*$|\s+(?:clause|term|obligation|condition|period)\b)"
     r"|^(?:and\b|what about\b|why\W*$|how so\b|please explain\W*$)"
+    r"|\b(?:the first one|the second one|the first thing|the second thing|for each|I mentioned)\b"
     r"|(?:इसके|उसके|इसका|उसका|इसे|उसे)",
     re.IGNORECASE,
 )
+
+# Closed routes: a failed PDF search is not permission to answer arbitrary questions.
+_RECALL_ONLY = re.compile(
+    r"(?:what|which) (?:did i (?:ask|say|mention)(?: (?:earlier|before|first|last|about))?"
+    r"|(?:was|were) (?:the )?(?:one|two|three|first|second|last)? ?"
+    r"(?:things?|items?|terms?|questions?|examples?|options?) (?:i|we) "
+    r"(?:mentioned|named|listed|asked about|asked to disclose|discussed)"
+    r"(?:,? (?:earlier|before|first|last|in order|in the order i mentioned them))?)"
+    r"\s*\??",
+    re.IGNORECASE,
+)
+_RECALL_IF_UNSUPPORTED = re.compile(
+    r"(?:what|which) was (?:the )?(?:first|second|last) one(?: again)?\s*\??",
+    re.IGNORECASE,
+)
+_MARKDOWN_PUNCTUATION = re.compile(r"([\\\x60*_\[\]<>!~|])")
 _MESSAGES = {
     "en": {
         "no_evidence": "No usable excerpts are available for this document.",
-        "insufficient_evidence": "I couldn't answer that from the retrieved excerpts.",
+        "insufficient_evidence": "I can't answer that from this document.",
+        "history_recalled": "From your earlier message:",
         "needs_clarification": "Which clause, obligation, or party are you referring to?",
     },
     "hi": {
@@ -60,26 +84,62 @@ def document_id_for_pdf(pdf_path) -> str:
     return str(uuid5(NAMESPACE_URL, f"clearclause:pdf:sha256:{digest}"))
 
 
-def index_document(pdf_path):
-    """Index a PDF under its document ID and return its chunk count."""
-    from .ingest import create_chunks, extract_pdf
+# Reuse only indexes completed by this process with its loaded encoder and
+# chunker. A process restart deliberately invalidates every readiness record.
+_index_locks = [Lock() for _ in range(32)]
+_ready = OrderedDict()
+_ready_lock = Lock()
 
+
+def index_document(pdf_path, *, timeline=None, metrics=None, on_build=None):
+    from .ingest import create_chunks, extract_pdf
+    from .timeline import scan_dates
+
+    started = perf_counter()
     path = _pdf_path(pdf_path)
     document_id = document_id_for_pdf(path)
-    chunks = create_chunks(extract_pdf(path))
-    if not chunks:
-        raise ValueError("The PDF contains no extractable text")
+    with _index_locks[int(document_id[:8], 16) % len(_index_locks)]:
+        skipped = {} if timeline is not None else None
+        pages = extract_pdf(path, strict=True, skipped_pages=skipped)
+        chunks = create_chunks(pages)
+        if not chunks:
+            raise ValueError("The PDF contains no extractable text")
+        if timeline is not None:
+            timeline.update(scan_dates(pages))
+            if skipped:
+                timeline["skipped_pages"] = skipped
+        indexed_at = perf_counter()
+        if on_build:
+            on_build()
+        from .store import collection, generate_embeddings, store_chunks
 
-    from .store import generate_embeddings, store_chunks
-
-    store_chunks(chunks, generate_embeddings(chunks), document_id=document_id)
-    return len(chunks)
+        cache_key = (id(collection), document_id)
+        with _ready_lock:
+            ready = _ready.get(cache_key) is collection
+        expected = {f"{document_id}:p{chunk['page']}:c{chunk['chunk_index']}": chunk["text"]
+                    for chunk in chunks}
+        stored = collection.get(where={"document_id": document_id}, include=["documents"] if ready else [])
+        reused = ready and dict(zip(stored["ids"], stored["documents"])) == expected
+        if not reused:
+            with _ready_lock:
+                _ready.pop(cache_key, None)
+            store_chunks(chunks, generate_embeddings(chunks), document_id=document_id)
+            if obsolete := set(stored["ids"]) - expected.keys():
+                collection.delete(ids=list(obsolete))
+            with _ready_lock:
+                _ready[cache_key] = collection
+                if len(_ready) > 512:
+                    _ready.popitem(last=False)
+        if metrics is not None:
+            metrics.update(read_ms=round((indexed_at - started) * 1000, 2),
+                           index_ms=round((perf_counter() - indexed_at) * 1000, 2), reused=reused)
+        return len(chunks)
 
 
 def _status_message(status, language):
     language = language.casefold().replace("_", "-")
     if language in {"hindi", "हिंदी", "हिन्दी"} or language.split("-")[0] == "hi":
-        return _MESSAGES["hi"][status]
+        return _MESSAGES["hi"].get(status, "आपके पिछले संदेश से:")
     return _MESSAGES["en"][status]
 
 
@@ -103,8 +163,49 @@ def _retrieval_query(query, history, rewrite, live_generation):
     return f"{previous}\n{query}"
 
 
+def _recall_history(query, language, history, generate):
+    # Only earlier user turns from the already authorized conversation. Never use
+    # prior model answers as a factual source.
+    messages = [item["content"] for item in history if item["role"] == "user"]
+    if not messages:
+        return _status_result("needs_clarification", language)
+    prompt = build_history_recall_prompt(query, language, messages)
+    response = (generate(prompt) if generate is not None
+                else LLM._generate(prompt, HISTORY_RECALL_INSTRUCTIONS))
+    if not isinstance(response, str) or len(response) > 2200:
+        return _status_result("needs_clarification", language)
+    if response.strip() == "INSUFFICIENT_EVIDENCE":
+        return _status_result("insufficient_evidence", language)
+    try:
+        data = json.loads(response)
+        if not isinstance(data, dict) or set(data) != {"message", "quotes"}:
+            raise ValueError
+        index, quotes = data["message"], data["quotes"]
+        if (type(index) is not int or not 1 <= index <= len(messages)
+                or not isinstance(quotes, list) or not 1 <= len(quotes) <= 5):
+            raise ValueError
+        offset = 0
+        for quote in quotes:
+            if not isinstance(quote, str) or not 1 <= len(quote.strip()) <= 300 or "[S" in quote:
+                raise ValueError
+            start = messages[index - 1].find(quote, offset)
+            if start < 0:
+                raise ValueError
+            offset = start + len(quote)
+    except (ValueError, RecursionError):
+        return _status_result("needs_clarification", language)
+    # Construct a labeled answer ourselves. The provider cannot add a legal claim.
+    escaped = [_MARKDOWN_PUNCTUATION.sub(r"\\\1", " ".join(quote.split())) for quote in quotes]
+    result = _status_result("history_recalled", language)
+    result["answer"] += "\n\n" + "\n".join(f"- “{quote}”" for quote in escaped)
+    return result
+
+
 def _generate_answer(query, language, top_k, document_id, retrieval, generate, history,
                      rewrite, regenerate_citations):
+    if _RECALL_ONLY.fullmatch(query):
+        return _recall_history(query, language, history, generate)
+    fallback = bool(history and _RECALL_IF_UNSUPPORTED.fullmatch(query))
     from .retriever import hybrid_search, keyword_search, reranked_search, semantic_search
 
     search = {"semantic": semantic_search, "keyword": keyword_search,
@@ -126,17 +227,21 @@ def _generate_answer(query, language, top_k, document_id, retrieval, generate, h
     built = build_context(results, max_chars=min(12000, _MAX_PROMPT_CHARS - len(empty_prompt)))
     citation_map = built["citations"]
     if not citation_map:
+        if fallback:
+            return _recall_history(query, language, history, generate)
         return _status_result("no_evidence", language)
 
-    generate = LLM.call_gemini if generate is None else generate
+    generate_document = LLM.call_gemini if generate is None else generate
     for attempt in range(2 if regenerate_citations else 1):
         prompt = build_prompt(query, built["context"], language, history=history,
                               citation_retry=bool(attempt))
-        answer = generate(prompt)
+        answer = generate_document(prompt)
         if not isinstance(answer, str) or not answer.strip():
             raise LLM.LLMEmptyResponseError("Gemini returned no usable answer.")
         answer = answer.strip()
         if answer == "INSUFFICIENT_EVIDENCE":
+            if fallback:
+                return _recall_history(query, language, history, generate)
             return _status_result("insufficient_evidence", language)
         if answer == "CLARIFICATION_NEEDED":
             return _status_result("needs_clarification", language)

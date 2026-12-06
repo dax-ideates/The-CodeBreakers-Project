@@ -2,6 +2,7 @@
 
 import warnings
 from pathlib import Path
+from time import monotonic
 
 import pymupdf
 
@@ -11,16 +12,19 @@ ROOT = Path(__file__).resolve().parent.parent
 file_path = ROOT / "data" / "laws" / "sample.pdf"
 
 
-class InvalidPDFError(ValueError):
-    """Invalid, damaged, or password-protected PDF."""
+class PDFReadError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
-class UnreadablePDFError(ValueError):
-    """No page yielded usable text, including after OCR."""
+class UnreadablePDFError(PDFReadError):
+    def __init__(self):
+        super().__init__("pdf_unreadable", "No readable text was found. Try a clearer or text-based PDF.")
 
 
 class SkippedPDFPagesWarning(UserWarning):
-    """Partial extraction; page numbers and safe reason codes are available to callers."""
+    """Partial extraction with original PDF page numbers and safe reasons."""
 
     def __init__(self, reasons):
         self.reasons = dict(reasons)
@@ -28,54 +32,67 @@ class SkippedPDFPagesWarning(UserWarning):
         super().__init__(f"PDF partially read; skipped pages (1-based): {self.reasons}")
 
 
-def extract_pdf(file_path):
-    """Return existing source/page/text dictionaries; warn if any pages are skipped.
+MAX_OCR_SECONDS = 45
 
-    OCR is synchronous and bounded per page. Run indexing in an API worker.
-    Errors propagate through index_document before embeddings/storage are loaded.
-    """
-    file_path = Path(file_path)
-    if not file_path.is_file():
-        raise FileNotFoundError(file_path)
-    if file_path.suffix.lower() != ".pdf":
-        raise InvalidPDFError("The document must be a PDF")
 
-    pages, skipped, failures = [], {}, []
+def extract_pdf(file_path, strict=False, *, skipped_pages=None):
+    """Extract selectable text and recognize blank-text pages with optional OCR."""
+    path = Path(file_path)
+    pages, skipped = [], {}
+    ocr_started = None
+    ocr_unavailable = False
     try:
-        with pymupdf.open(file_path) as doc:
-            if not doc.is_pdf or doc.needs_pass:
-                raise InvalidPDFError("Invalid or password-protected PDF")
-            for index, page in enumerate(doc):
+        if not path.is_file() or path.suffix.lower() != ".pdf":
+            raise PDFReadError("pdf_invalid", "Choose a readable PDF file.")
+        with pymupdf.open(path) as doc:
+            if not doc.is_pdf:
+                raise PDFReadError("pdf_invalid", "Choose a readable PDF file.")
+            if doc.needs_pass:
+                raise PDFReadError("pdf_locked", "Upload an unlocked copy of this PDF.")
+            for page_number, page in enumerate(doc, start=1):
                 text = page.get_text(sort=True)
                 if not text.strip():
+                    if ocr_unavailable:
+                        skipped[page_number] = "ocr_unavailable"
+                        continue
+                    if ocr_started is None:
+                        ocr_started = monotonic()
+                    if monotonic() - ocr_started >= MAX_OCR_SECONDS:
+                        skipped[page_number] = "ocr_limit"
+                        continue
                     try:
                         text = recognize_page(page)
-                    except OCRUnavailableError as exc:
-                        skipped[index + 1] = "ocr_unavailable"
-                        failures.append(exc)
+                    except OCRUnavailableError:
+                        ocr_unavailable = True
+                        skipped[page_number] = "ocr_unavailable"
                         continue
-                    except OCRProcessingError as exc:
-                        skipped[index + 1] = "ocr_failed"
-                        failures.append(exc)
+                    except OCRProcessingError:
+                        skipped[page_number] = "ocr_failed"
                         continue
-                if not text.strip():
-                    skipped[index + 1] = "unreadable"
-                    continue
-                pages.append({"source": file_path.name, "page": index + 1, "text": text})
-    except (RuntimeError, OSError, ValueError) as exc:
-        if isinstance(exc, InvalidPDFError):
+                if text.strip():
+                    pages.append({"source": path.name, "page": page_number, "text": text})
+                else:
+                    skipped[page_number] = "unreadable"
+    except PDFReadError:
+        if strict:
             raise
-        raise InvalidPDFError("Could not read the PDF") from None
+        return []
+    except (RuntimeError, OSError, ValueError):
+        if strict:
+            raise PDFReadError("pdf_read_failed", "Could not read this PDF. Export a fresh copy and try again.") from None
+        return []
 
-    if not pages:
-        # Missing setup takes precedence over failed/empty recognition.
-        for failure_type in (OCRUnavailableError, OCRProcessingError):
-            if any(isinstance(exc, failure_type) for exc in failures):
-                raise failure_type("No text extracted: " + next(
-                    str(exc) for exc in failures if isinstance(exc, failure_type)))
-        raise UnreadablePDFError("The PDF contains no readable text, including after OCR")
-    if skipped:
-        warnings.warn(SkippedPDFPagesWarning(skipped), stacklevel=2)
+    if not pages and strict:
+        if ocr_unavailable:
+            raise OCRUnavailableError("Scan recognition is unavailable. Upload a text-based PDF or ask the operator to enable OCR.")
+        if "ocr_failed" in skipped.values():
+            raise OCRProcessingError("Could not recognize the scan. Try a clearer or text-based PDF.")
+        raise UnreadablePDFError()
+    if pages and skipped:
+        if skipped_pages is not None:
+            skipped_pages.update(skipped)
+        else:
+            warnings.warn(SkippedPDFPagesWarning(skipped), stacklevel=2)
     return pages
 
 

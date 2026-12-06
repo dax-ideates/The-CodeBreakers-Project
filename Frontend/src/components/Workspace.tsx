@@ -15,6 +15,7 @@ const sourceModes = [
 export function Workspace() {
   const [active, setActive] = useState<(IndexedDocument & { pdfUrl: string }) | null>(null);
   const [mode, setMode] = useState<SourceMode>('pdf');
+  const [stage, setStage] = useState('Sending PDF…');
   const [url, setUrl] = useState('');
   const [draft, setDraft] = useState(false);
   const [language, setLanguage] = useState<Language>('English');
@@ -47,10 +48,11 @@ export function Workspace() {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy('upload');
+    setStage('Sending PDF…');
     setUploadError(null);
     const isLink = typeof source === 'string';
     try {
-      const indexed = isLink ? await uploadUrl(source) : await uploadPdf(source);
+      const indexed = isLink ? await uploadUrl(source) : await uploadPdf(source, setStage);
       const pdfUrl = isLink ? '' : URL.createObjectURL(new Blob([source], { type: 'application/pdf' }));
       setActive({ ...indexed, pdfUrl });
       setMessages([]);
@@ -110,7 +112,7 @@ export function Workspace() {
         ))}
       </div>
       {mode === 'pdf' ? (
-        <UploadPortal document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
+        <UploadPortal stage={stage} document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
           error={uploadError} onUpload={handleUpload} onDraft={setDraft} />
       ) : (
         <section id="upload" className="panel intake-panel" aria-labelledby="link-heading">
@@ -136,6 +138,36 @@ export function Workspace() {
           </p>
         </section>
       )}
+      {active?.timeline && <section className="panel intake-panel" aria-label="Document dates">
+        <h2>Document dates</h2>
+        <p className="text-sm text-muted">Scanned {active.timeline.pages} extracted text pages for complete English month-name, ISO and numeric dates. Relative deadlines are excluded.</p>
+        {active.timeline.skipped_pages && <p className="text-sm text-muted">
+          Some PDF pages could not be read and are excluded from chat and the timeline.
+          {' '}Skipped pages: {Object.keys(active.timeline.skipped_pages).join(', ')}.
+        </p>}
+        {active.timeline.events.length === 0 && <p>No matching dates found.</p>}
+        {[true, false].map(ordered => {
+          const events = active.timeline!.events.filter(event => Boolean(event.date) === ordered);
+          if (!events.length) return null;
+          return <div key={String(ordered)}>
+            <h3>{ordered ? 'Earliest to latest' : 'Ambiguous numeric dates · document order'}</h3>
+            <ol className="date-track" tabIndex={0} aria-label={ordered ? 'Chronological dates' : 'Ambiguous dates'}>
+              {events.map((event, index) => <li key={index}>
+                <strong>{event.text}</strong>
+                {/\bamend(?:ed|ment|ments|s)?\b/i.test(event.excerpt) ? (
+                  <aside className="my-2 border-l-2 p-2" aria-label="Amendment evidence">
+                    <blockquote>{event.excerpt}</blockquote>
+                    {/^(?:amended|amendment)(?:\s+(?:on|dated))?\s*$/i.test(event.excerpt.split(event.text)[0].trim()) &&
+                      /^[.\s]*$/.test(event.excerpt.split(event.text)[1] ?? '') &&
+                      <p>This passage gives the amendment date without describing the change.</p>}
+                  </aside>
+                ) : <blockquote>{event.excerpt}</blockquote>}
+                <a className="underline" href={active.pdfUrl + '#page=' + event.page} target="_blank" rel="noreferrer">Page {event.page}</a>
+              </li>)}
+            </ol>
+          </div>;
+        })}
+      </section>}
       <div className="workspace-grid">
         {active ? (
           <AgreementQa key={active.conversation_id} language={language} setLanguage={setLanguage}

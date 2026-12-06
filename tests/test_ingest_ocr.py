@@ -54,7 +54,7 @@ class ExtractionTests(unittest.TestCase):
         self.pdf([""])
         with patch.object(ingest, "recognize_page", return_value=" \n"):
             with self.assertRaises(ingest.UnreadablePDFError):
-                ingest.extract_pdf(self.path)
+                ingest.extract_pdf(self.path, strict=True)
 
     def test_missing_and_failed_ocr_remain_distinct_through_indexing(self):
         self.pdf([""])
@@ -72,17 +72,21 @@ class ExtractionTests(unittest.TestCase):
 
     def test_invalid_and_encrypted_pdf(self):
         self.path.write_bytes(b"not a PDF")
-        with self.assertRaises(ingest.InvalidPDFError):
-            ingest.extract_pdf(self.path)
+        with self.assertRaises(ingest.PDFReadError) as caught:
+            ingest.extract_pdf(self.path, strict=True)
+        self.assertEqual(caught.exception.code, "pdf_read_failed")
         with pymupdf.open() as doc:
             doc.new_page()
             doc.save(self.path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret")
-        with self.assertRaises(ingest.InvalidPDFError):
-            ingest.extract_pdf(self.path)
+        with self.assertRaises(ingest.PDFReadError) as caught:
+            ingest.extract_pdf(self.path, strict=True)
+
+        self.assertEqual(caught.exception.code, "pdf_locked")
 
     def test_index_entry_point_preserves_chunks(self):
         self.pdf(["Direct notice", ""])
         store = ModuleType("src.store")
+        store.collection = SimpleNamespace(get=lambda **kwargs: {"ids": []})
         store.generate_embeddings = Mock(return_value=[[1], [2]])
         store.store_chunks = Mock()
         with patch.dict(sys.modules, {"src.store": store}), \

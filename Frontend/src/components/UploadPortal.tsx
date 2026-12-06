@@ -1,10 +1,11 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { FileCheck2, FileText, LoaderCircle, Upload } from 'lucide-react';
 import type { IndexedDocument } from '../api';
 
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
 interface UploadPortalProps {
+  stage: string;
   document: IndexedDocument | null;
   isUploading: boolean;
   isAsking: boolean;
@@ -13,12 +14,19 @@ interface UploadPortalProps {
   onDraft: (dirty: boolean) => void;
 }
 
-export function UploadPortal({ document, isUploading, isAsking, error, onUpload, onDraft }: UploadPortalProps) {
+export function UploadPortal({ stage, document, isUploading, isAsking, error, onUpload, onDraft }: UploadPortalProps) {
   const input = useRef<HTMLInputElement>(null);
   const hintId = useId();
   const [selected, setSelected] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [preview, setPreview] = useState('');
+  useEffect(() => {
+    if (!selected) { setPreview(''); return; }
+    const url = URL.createObjectURL(new Blob([selected], { type: 'application/pdf' }));
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [selected]);
   const busy = isUploading || isAsking;
 
   function select(files: FileList | null) {
@@ -79,14 +87,18 @@ export function UploadPortal({ document, isUploading, isAsking, error, onUpload,
           {selected ? <FileText aria-hidden="true" size={24} /> : <Upload aria-hidden="true" size={24} />}
           <span className="break-all font-semibold">{selected?.name ?? 'Choose a PDF or drop it here'}</span>
         </button>
+        {preview && <div className="mt-3">
+          <iframe title="Selected PDF preview" src={preview} className="w-full rounded-lg" />
+          <a href={preview} target="_blank" rel="noreferrer" className="underline">Open local PDF preview</a>
+        </div>}
         {(fileError || error) && <p className="feedback-error mt-3" role="alert">{fileError || error}</p>}
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button className="primary-button" type="submit" disabled={!selected || busy}>
             {isUploading && <LoaderCircle size={17} className="animate-spin" aria-hidden="true" />}
-            {isUploading ? 'Indexing PDF…' : document ? 'Replace document' : 'Upload PDF'}
+            {isUploading ? 'Uploading PDF…' : document ? 'Replace document' : 'Upload PDF'}
           </button>
           <div role="status" className="min-w-0 text-sm text-muted">
-            {isUploading ? 'Preparing your document for questions.' : document && (
+            {isUploading ? stage : !error && document && (
               <span className="flex items-start gap-2">
                 <FileCheck2 className="shrink-0" size={17} aria-hidden="true" />
                 <span className="break-all"><strong>{document.filename}</strong> is ready for questions.</span>

@@ -34,7 +34,7 @@ def test_rejected_urls_never_call_provider(url):
 
 def test_private_dns_and_missing_key():
     with patch.dict(os.environ, {'OLOSTEP_API_KEY': ''}), patch('dotenv.load_dotenv'):
-        with pytest.raises(web_import.ImportFailure, match='OLOSTEP_API_KEY'):
+        with pytest.raises(web_import.ImportFailure, match='check its configuration'):
             web_import.scrape_page(URL)
     with patch.object(socket, 'getaddrinfo', return_value=[(0,0,0,0,('10.0.0.1',443))]):
         with pytest.raises(web_import.ImportFailure, match='public'):
