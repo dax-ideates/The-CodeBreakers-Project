@@ -13,7 +13,7 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[1]
 ACCEPTED_STATUSES = {"citations_resolved", "insufficient_evidence", "no_evidence",
-                     "needs_clarification"}
+                     "needs_clarification", "history_recalled"}
 
 
 class HistoryError(RuntimeError):
