@@ -185,7 +185,7 @@ cython_debug/
 /data/conversations/
 /data/uploads/
 /data/chroma/
-
+/data
 # Frontend dependencies and browser test output
 node_modules/
 playwright-report/
