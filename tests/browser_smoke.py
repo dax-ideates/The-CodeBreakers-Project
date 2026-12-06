@@ -24,7 +24,7 @@ def serve():
     from test_pdf_retrieval import model_modules
     from src import web_import, LLM
 
-    def scrape(url):
+    def scrape(url, diagnostics):
         if url.endswith('/blocked'):
             raise web_import.ImportFailure('The webpage is unavailable or blocked.', 502)
         return '# Notice\nNotice must be given within 30 days if closed.', 'Account terms'

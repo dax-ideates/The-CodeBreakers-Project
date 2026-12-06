@@ -20,7 +20,11 @@ from src.LLM import (
 
 from src.conversations import HistoryError, HistoryAccessError
 
+import json
 import logging
+from time import monotonic
+
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
@@ -139,18 +143,28 @@ class UrlRequest(BaseModel):
 
 
 @app.post("/upload-url")
-def upload_url(request: UrlRequest):
-    from src.web_import import ImportFailure, index_webpage
+async def upload_url(request: UrlRequest):
+    from src.web_import import ImportFailure, import_stage, index_webpage
+
+    started = monotonic()
+    diagnostics = {"timings_ms": {}}
     try:
-        document_id, count, title, source_url = index_webpage(request.url)
-        conversation_id = create_conversation(document_id)
+        document_id, count, title, source_url = await index_webpage(request.url, diagnostics)
+        with import_stage(diagnostics, "history"):
+            conversation_id = await run_in_threadpool(create_conversation, document_id)
+        diagnostics.update(status=200, code="indexed", chunk_count=count)
         return {"document_id": document_id, "conversation_id": conversation_id,
                 "chunk_count": count, "title": title, "source_url": source_url, "status": "indexed"}
     except ImportFailure as exc:
+        diagnostics.update(status=exc.status, code=exc.code)
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
-    except Exception:
-        logger.exception("Webpage indexing failed")
+    except Exception as exc:
+        diagnostics.update(status=500, code="link_index_failed", error_type=type(exc).__name__)
         raise HTTPException(500, {"code": "link_index_failed", "message": "Could not index the webpage. Try again."}) from None
+    finally:
+        diagnostics["elapsed_ms"] = round((monotonic() - started) * 1000)
+        level = logging.WARNING if diagnostics.get("status", 200) >= 400 else logging.INFO
+        logger.log(level, "webpage_import %s", json.dumps(diagnostics, sort_keys=True))
 
 
 @app.get("/upload/progress/{token}")
