@@ -168,11 +168,33 @@ main:focus { outline: none; }
 html { min-height: 100%; background: linear-gradient(180deg, var(--canvas) 4%, #e6f4ff 48%, #83cafa 100%) fixed; }
 html.dark { background: linear-gradient(180deg, #101c31, #153657) fixed; }
 body { isolation: isolate; }
-body::before { content: ''; pointer-events: none; position: fixed; z-index: -1; inset: 0; background: radial-gradient(ellipse at 0% 78%, #8798ee55, transparent 24%), radial-gradient(ellipse at 100% 68%, #50b8ff66, transparent 22%); }
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0 -2rem;
+  z-index: -1;
+  pointer-events: none;
+  opacity: .65;
+  background:
+    radial-gradient(ellipse at 7% 77%, #8798ee55, transparent 28%),
+    radial-gradient(ellipse at 93% 68%, #50b8ff66, transparent 26%);
+}
+
+body:has(.workspace:not([hidden] *))::before {
+  opacity: .35;
+  --drift-distance: .35rem;
+  --drift-duration: 96s;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  body::before { animation: edge-drift 24s ease-in-out infinite alternate; }
-  body:has(.workspace:not([hidden] *))::before { animation-duration: 96s; }
-  @keyframes edge-drift { from { opacity: .4; } to { opacity: .85; } }
+  body::before {
+    animation: edge-drift var(--drift-duration, 56s) ease-in-out infinite alternate;
+  }
+
+  @keyframes edge-drift {
+    from { transform: translateX(calc(-1 * var(--drift-distance, 1rem))); }
+    to { transform: translateX(var(--drift-distance, 1rem)); }
+  }
 }
 .chat-panel [role=log] { max-height: 55vh; overflow-y: auto; }
 @media (min-width: 701px) { .workspace.layout { width: min(100% - 3rem, 82rem); } }
