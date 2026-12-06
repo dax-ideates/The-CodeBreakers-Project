@@ -60,19 +60,23 @@ def document_id_for_pdf(pdf_path) -> str:
     return str(uuid5(NAMESPACE_URL, f"clearclause:pdf:sha256:{digest}"))
 
 
-def index_document(pdf_path):
+def index_document(pdf_path, *, timeline=None):
     """Index a PDF under its document ID and return its chunk count."""
     from .ingest import create_chunks, extract_pdf
 
     path = _pdf_path(pdf_path)
     document_id = document_id_for_pdf(path)
-    chunks = create_chunks(extract_pdf(path))
+    pages = extract_pdf(path)
+    chunks = create_chunks(pages)
     if not chunks:
         raise ValueError("The PDF contains no extractable text")
 
     from .store import generate_embeddings, store_chunks
 
     store_chunks(chunks, generate_embeddings(chunks), document_id=document_id)
+    if timeline is not None:
+        from .timeline import scan_dates
+        timeline.update(scan_dates(pages))
     return len(chunks)
 
 

@@ -100,36 +100,36 @@ def chat(request: ChatRequest):
         return result
 
     except HistoryAccessError:
-        raise HTTPException(403, "Conversation access denied")
+        raise HTTPException(403, {"code": "conversation_denied", "message": "Open the document in its original conversation or upload it again."})
 
     except FileNotFoundError:
-        raise HTTPException(404, "Required resource not found")
+        raise HTTPException(404, {"code": "resource_missing", "message": "This session is unavailable. Upload the document again."})
 
     except ValueError:
-        raise HTTPException(400, "Invalid request parameters")
+        raise HTTPException(400, {"code": "invalid_question", "message": "Check your question and document selection."})
 
     except LLMRateLimitError:
-        raise HTTPException(503, "AI service quota exceeded")
+        raise HTTPException(503, {"code": "chat_rate_limit", "message": "Chat capacity has been reached. Try again later."})
 
     except LLMTimeoutError:
-        raise HTTPException(504, "AI response timed out")
+        raise HTTPException(504, {"code": "chat_timeout", "message": "The answer timed out. Try your question again."})
 
     except LLMConnectionError:
-        raise HTTPException(503, "AI service unavailable")
+        raise HTTPException(503, {"code": "chat_connection", "message": "Could not connect to the answer service. Try again shortly."})
 
     except LLMConfigurationError:
         logger.exception("LLM configuration failure")
-        raise HTTPException(500, "AI service configuration error")
+        raise HTTPException(500, {"code": "chat_configuration", "message": "Chat is unavailable. Ask the operator to check its configuration."})
 
     except LLMError:
-        raise HTTPException(502, "AI failed to generate a response")
+        raise HTTPException(502, {"code": "chat_generation", "message": "Could not generate an answer. Retry your question."})
 
     except HistoryError:
-        raise HTTPException(500, "Conversation storage error")
+        raise HTTPException(500, {"code": "history_failed", "message": "Could not save this conversation. Retry shortly."})
 
     except Exception:
         logger.exception("Unexpected chat failure")
-        raise HTTPException(500, "Unexpected server error")
+        raise HTTPException(500, {"code": "chat_failed", "message": "Could not complete the question. Try again."})
     
 class UrlRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
@@ -144,10 +144,10 @@ def upload_url(request: UrlRequest):
         return {"document_id": document_id, "conversation_id": conversation_id,
                 "chunk_count": count, "title": title, "source_url": source_url, "status": "indexed"}
     except ImportFailure as exc:
-        raise HTTPException(exc.status, str(exc)) from None
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
     except Exception:
         logger.exception("Webpage indexing failed")
-        raise HTTPException(500, "Webpage indexing failed. Try again.") from None
+        raise HTTPException(500, {"code": "link_index_failed", "message": "Could not index the webpage. Try again."}) from None
 
 
 @app.post("/upload")
@@ -156,7 +156,7 @@ def upload_document(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
-            detail="Only PDF files are supported"
+            detail={"code": "pdf_required", "message": "Choose a PDF file."}
         )
 
     contents = file.file.read(20 * 1024 * 1024 + 1)
@@ -164,13 +164,13 @@ def upload_document(file: UploadFile = File(...)):
     if len(contents) > 20 * 1024 * 1024:
         raise HTTPException(
             status_code=413,
-            detail="PDF exceeds 20 MB limit"
+            detail={"code": "pdf_too_large", "message": "Choose a PDF smaller than 20 MB."}
         )
 
     if not contents.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
-            detail="Invalid PDF file"
+            detail={"code": "pdf_invalid", "message": "Choose a valid PDF file."}
         )
 
     path = UPLOAD_DIR / f"{uuid4()}.pdf"
@@ -179,12 +179,21 @@ def upload_document(file: UploadFile = File(...)):
 
     document_id = document_id_for_pdf(path)
 
-    chunk_count = index_document(path)
+    timeline = {}
+    try:
+        chunk_count = index_document(path, timeline=timeline)
+    except ValueError as exc:
+        if str(exc) == "The PDF contains no extractable text":
+            raise HTTPException(422, {"code": "pdf_unreadable", "message": "Could not read PDF text. Try an unlocked PDF with selectable text."}) from None
+        raise HTTPException(500, {"code": "index_failed", "message": "Could not build the search index. Retry the upload."}) from None
+    except Exception:
+        raise HTTPException(500, {"code": "index_failed", "message": "Could not build the search index. Retry the upload."}) from None
 
     conversation_id = create_conversation(document_id)
 
     return {
         "filename": file.filename,
+        "timeline": timeline,
         "document_id": document_id,
         "conversation_id": conversation_id,
         "chunk_count": chunk_count,

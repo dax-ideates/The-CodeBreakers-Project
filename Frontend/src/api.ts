@@ -1,6 +1,7 @@
 export type Language = 'English' | 'Hindi' | 'Marathi';
 
 export interface IndexedDocument {
+  timeline?: { pages: number; events: { text: string; date: string | null; page: number; excerpt: string }[] };
   filename: string;
   document_id: string;
   conversation_id: string;
@@ -47,7 +48,8 @@ async function post(path: string, body: BodyInit, headers?: HeadersInit): Promis
       ? detail.map((issue) => issue?.msg).filter(Boolean).join(' · ')
       : '';
     throw new Error(
-      (typeof detail === 'string' && detail) ||
+      (typeof detail?.message === 'string' && detail.message) ||
+        (typeof detail === 'string' && detail) ||
         validation ||
         (response.status >= 500
           ? 'ClearClause is temporarily unavailable. Try again in a moment.'

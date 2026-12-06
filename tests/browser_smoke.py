@@ -33,7 +33,7 @@ def serve():
         if '<user_question>And how much notice is that?</user_question>' in prompt:
             assert 'What is the notice deadline?' in prompt
             return 'The notice period is 30 days. [S1]'
-        return 'Within 30 days if closed. [S1]'
+        return '**Within 30 days if closed.** [S1]'
 
     def rewrite(prompt, _instructions):
         assert 'What is the notice deadline?' in prompt
@@ -140,7 +140,7 @@ def run():
             conversation = page.get_by_role('log')
             question.fill('What is the notice deadline?')
             ask.click()
-            expect(conversation).to_contain_text('Within 30 days if closed.')
+            expect(conversation.locator('strong')).to_have_text('Within 30 days if closed.')
             question.fill('And how much notice is that?')
             ask.click()
             expect(conversation).to_contain_text('The notice period is 30 days.')
