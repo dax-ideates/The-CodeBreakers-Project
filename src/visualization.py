@@ -286,29 +286,23 @@ def _assemble(request, state, draft, chunks, context, target):
     return graph, sorted(seen)
 
 
-def _overview_reference(context, by_id):
-    """Find a source link for the neutral overview used when a title is rejected."""
-    for source_id, meta in context["citations"].items():
-        excerpt = _normalize(context["supplied"][meta["chunk_id"]])[:240]
-        if len(excerpt) < 16:
-            continue
-        ref = EvidenceReference(id=source_id, quote=excerpt)
-        try:
-            _evidence([ref], context, by_id)
-        except ValueError:
-            continue
-        return ref
+def _overview_reference(payload, context, by_id):
+    """Reuse a provider-supplied, verified reference for a neutral overview."""
+    nodes = payload.get("nodes")
+    for node in nodes[:18] if isinstance(nodes, list) else []:
+        refs = node.get("citations") if isinstance(node, dict) else None
+        for item in refs[:2] if isinstance(refs, list) else []:
+            try:
+                ref = EvidenceReference.model_validate(item)
+                _evidence([ref], context, by_id)
+            except ValueError:
+                continue
+            return ref
     return None
 
 
-def _recover_draft(raw, contract, request, state, chunks, context, target):
+def _recover_draft(payload, contract, request, state, chunks, context, target):
     """Keep independently verified entries, never guess at missing evidence."""
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError):
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
     by_id = {row['id']: row for row in chunks}
 
     def recover(base, items, key, limit, *, cap=None):
@@ -348,7 +342,7 @@ def _recover_draft(raw, contract, request, state, chunks, context, target):
             citations = _evidence(header.citations, context, by_id)
             _validate_facts([header.title, header.summary], citations)
         except ValueError:
-            reference = _overview_reference(context, by_id)
+            reference = _overview_reference(payload, context, by_id)
             if reference is None:
                 return None
             title, summary = {
@@ -398,6 +392,50 @@ def _normalize_citations(entry):
     if isinstance(entry.get("citations"), dict):
         entry["citations"] = [entry["citations"]]
     return entry
+
+
+_DRAFT_FIELDS = frozenset(("nodes links timeline title summary citations id quote label category "
+                           "description takeaway details parent_id clause expandable question answer "
+                           "source_id target_id relationship timing_type timing").split())
+_ERROR_TYPES = frozenset(("missing model_type list_type string_type bool_type literal_error extra_forbidden "
+                          "string_pattern_mismatch string_too_short string_too_long too_long too_short value_error").split())
+_EVIDENCE_FAILURES = {"No supported topics", "Unknown source citation", "Unverifiable source quote",
+                      "Clause or timing is absent from its evidence", "Numeric detail is absent from its evidence"}
+
+
+def _verify_response(raw, contract, request, state, chunks, context, target):
+    try:
+        payload = json.loads(raw, object_hook=_normalize_citations)
+    except (ValueError, TypeError):
+        raise AtlasError(502, "Cloudflare returned invalid JSON. Try a shorter section.",
+                         "response_malformed", provider="cloudflare", stage="provider") from None
+    try:
+        draft = contract.model_validate(payload)
+        if target and (len(draft.nodes) > min(6, MAX_NODES - len(state.graph.nodes)) or len(draft.links) > 3):
+            raise ValueError("Branch exceeds generation limits")
+        return _assemble(request, state, draft, chunks, context, target)
+    except ValueError as exc:
+        if isinstance(exc, ValidationError):
+            issues = exc.errors(include_input=False, include_url=False, include_context=False)
+            tags = []
+            for issue in issues[:6]:
+                path = ".".join(key for key in issue["loc"] if isinstance(key, str) and key in _DRAFT_FIELDS)
+                kind = issue["type"] if issue["type"] in _ERROR_TYPES else "invalid"
+                tags.append(f"{path or 'draft'}/{kind}")
+            logger.warning("Atlas draft validation fields=%s", ",".join(tags))
+            missing_evidence = all(issue["loc"] and issue["loc"][-1] == "citations" and
+                                   issue["type"] in {"missing", "too_short"} for issue in issues)
+        else:
+            missing_evidence = str(exc) in _EVIDENCE_FAILURES
+        if isinstance(payload, dict):
+            recovered = _recover_draft(payload, contract, request, state, chunks, context, target)
+            if recovered is not None:
+                return recovered
+        if missing_evidence:
+            raise AtlasError(422, "Atlas could not verify meaningful document topics. Consult the source PDF.",
+                             "no_evidence", provider="cloudflare", stage="verification") from None
+        raise AtlasError(502, "Cloudflare returned an incompatible Atlas draft. Try a shorter section or report the error code.",
+                         "draft_schema", provider="cloudflare", stage="verification") from None
 
 
 def _prepare_request(settings, instructions, contract, language, task, focus, ranked, budget, compact):
@@ -521,44 +559,13 @@ def _visualize(request, attempts):
             try:
                 attempts.append({"provider": settings.name, "code": "sent"})
                 raw = generate_json(settings, instructions, prompt, contract)
-                try:
-                    payload = json.loads(raw, object_hook=_normalize_citations)
-                    if not isinstance(payload, dict):
-                        raise ValueError("Expected object")
-                    raw = json.dumps(payload)
-                except (ValueError, TypeError):
-                    raise AtlasError(502, "Cloudflare returned invalid Atlas JSON. Try a shorter section.",
-                                     "response_malformed", provider=settings.name, stage="provider") from None
+                state.graph, state.seen = _verify_response(raw, contract, request, state, chunks, context, target)
                 break
             except AtlasError as exc:
                 attempts[-1]["code"] = exc.code
                 if compact or used >= limit or exc.code not in FORMAT_ERRORS | {"request_size"}:
                     raise
                 previous_size = size
-        try:
-            draft = contract.model_validate_json(raw)
-            if target and (len(draft.nodes) > min(6, MAX_NODES - len(graph.nodes)) or len(draft.links) > 3):
-                raise ValueError("Branch exceeds generation limits")
-            state.graph, state.seen = _assemble(request, state, draft, chunks, context, target)
-        except ValueError as exc:
-            # Never log error inputs, provider payloads, or source text.
-            reasons = {
-                "Unknown source citation": "unknown_citation",
-                "Unverifiable source quote": "quote_mismatch",
-                "Clause or timing is absent from its evidence": "literal_mismatch",
-                "Unreachable node or hierarchy cycle": "unreachable_node",
-                "Invalid legal link": "invalid_link",
-                "Numeric detail is absent from its evidence": "numeric_mismatch",
-            }
-            failure = "schema" if isinstance(exc, ValidationError) else reasons.get(str(exc), "graph")
-            recovered = _recover_draft(raw, contract, request, state, chunks, context, target)
-            logger.warning("Atlas verification rejected draft: %s; result=%s", failure,
-                           recovered[0].verification if recovered else "unavailable")
-            if recovered is None:
-                attempts[-1]["code"] = "no_evidence"
-                raise AtlasError(502 if target else 422, "Atlas could not verify any meaningful document topics. Consult the source PDF.",
-                                 "no_evidence", provider=settings.name, stage="verification") from None
-            state.graph, state.seen = recovered
         attempts[-1]["code"] = "verified"
         state.legacy_graph = False
         _atomic_write(path, state.model_dump(mode="json"))

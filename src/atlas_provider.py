@@ -10,7 +10,7 @@ import httpx
 from .prompts_atlas import COMPACT_INSTRUCTIONS
 
 CF_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-FORMAT_ERRORS = {"output_format", "response_empty", "response_truncated", "response_malformed"}
+FORMAT_ERRORS = {"output_format", "response_empty", "response_truncated", "response_malformed", "draft_schema"}
 RECOVERABLE = FORMAT_ERRORS | {"request_size", "provider_quota", "provider_timeout",
                                 "provider_network", "provider_upstream"}
 
@@ -26,7 +26,7 @@ class AtlasError(RuntimeError):
 
     def detail(self):
         return {"code": self.code, "stage": self.stage, "provider": self.provider,
-                "retryable": self.stage == "provider" and self.code in RECOVERABLE,
+                "retryable": self.code == "draft_schema" or self.stage == "provider" and self.code in RECOVERABLE,
                 "action": str(self), "attempts": self.attempts}
 
 
@@ -52,18 +52,45 @@ def atlas_settings():
     return Endpoint("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CF_MODEL}", token)
 
 
+def provider_schema(contract, compact):
+    """Inline our finite draft types for Cloudflare's direct Workers AI endpoint."""
+    local = contract.model_json_schema()
+    definitions = local.get("$defs", {})
+
+    def inline(schema):
+        if "$ref" in schema:
+            return inline(definitions[schema["$ref"].split("/")[-1]])
+        if "properties" in schema:
+            properties = {}
+            for name, field in schema["properties"].items():
+                if compact and name in {"details", "timeline", "links"}:
+                    properties[name] = {"type": "array", "maxItems": 0}
+                else:
+                    properties[name] = inline(field)
+            return {"type": "object", "properties": properties, "required": list(properties),
+                    "additionalProperties": False}
+        if "items" in schema:
+            result = {"type": "array", "items": inline(schema["items"])}
+            for bound in ("minItems", "maxItems"):
+                if bound in schema:
+                    result[bound] = schema[bound]
+            return result
+        if "anyOf" in schema:
+            return {"anyOf": [inline(option) for option in schema["anyOf"]]}
+        result = {"type": schema["type"]}
+        if "enum" in schema:
+            result["enum"] = [value for value in schema["enum"] if value != "document"]
+        return result
+
+    return inline(local)
+
+
 def request_body(endpoint, instructions, prompt, contract):
-    # JSON Object Mode relies on the prompt for field names and evidence requirements.
-    shape = json.dumps(contract.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
     compact = instructions == COMPACT_INSTRUCTIONS
-    if compact:
-        shape = ("Return nodes and links arrays. Each node has id, label, category (topic), description, "
-                 "takeaway, details ([]), parent_id (null), clause (null), expandable (boolean), and citations. "
-                 "Each citations array contains an object with id and quote. Use empty links."
-                 + (" Include title, summary, citations and an empty timeline." if "timeline" in contract.model_fields else ""))
-    body = {"messages": [{"role": "system", "content": instructions + "\nReturn JSON. " + shape},
+    body = {"messages": [{"role": "system", "content": instructions},
                          {"role": "user", "content": prompt}],
-            "temperature": 0.2, "response_format": {"type": "json_object"}}
+            "temperature": 0.2, "response_format": {
+                "type": "json_schema", "json_schema": provider_schema(contract, compact)}}
     body["max_tokens"] = 1500 if compact else 3500
     return body
 
@@ -153,7 +180,7 @@ def generate_json(endpoint, instructions, prompt, contract):
         raise _failure(endpoint, "response_truncated")
     if finish not in (None, "stop"):
         raise _failure(endpoint, "response_incomplete")
-    if isinstance(content, dict):
+    if isinstance(content, (dict, list)):
         return json.dumps(content)
     if content is None or isinstance(content, str) and not content.strip():
         raise _failure(endpoint, "response_empty")

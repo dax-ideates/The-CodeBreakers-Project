@@ -82,11 +82,11 @@ Set `CLOUDFLARE_ACCOUNT_ID` (32 hex characters) and `CLOUDFLARE_API_TOKEN`
 (a token scoped to Workers AI Read and Edit on that account) in the server environment
 and restart the backend. Install backend requirements with `python -m pip install -r requirements.txt`.
 The server sends bounded excerpts to the account's direct Workers AI REST endpoint
-in JSON Object Mode. [Cloudflare REST setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
+using a native JSON Schema for the requested overview or expansion. [Cloudflare REST setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
 
 `CLEARCLAUSE_ATLAS_REQUEST_LIMIT` defaults to 5 sends per document across languages.
 `CLEARCLAUSE_ATLAS_REQUEST_BYTES` defaults to 32768 bytes (range 1024–131072).
-A size, format, truncated, empty or malformed response can trigger one smaller
+A size rejection, incompatible draft structure, or truncated, empty or malformed response can trigger one smaller
 Cloudflare request within the remaining budget. The change of provider preserves
 cached graphs and previously spent attempts. At the cap, use a different public PDF
 with different contents for a new smoke test. Reuploading identical bytes reuses

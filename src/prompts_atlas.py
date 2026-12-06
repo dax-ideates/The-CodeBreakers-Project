@@ -13,8 +13,8 @@ Keep each card concise. Use the requested language for labels and explanations.
 Never use generic labels such as Excerpt 1, Passage 2 or Page 3.
 
 Give each node, detail, timeline event and substantive link its own supporting
-citation. Each citation
-uses a supplied S identifier and a consecutive verbatim quote of 16–320 characters.
+citations array. Each entry has exactly two fields: "id" (a supplied S identifier)
+and "quote" (16–320 consecutive verbatim characters from that passage).
 Copy punctuation, qualifications and numbers. Use null for a missing clause
 identifier; copy one only if it appears in the same quote. Label unknown category
 as topic. Use parent_id for organizational relationships and reserve links for
@@ -41,5 +41,4 @@ def atlas_branch_task(max_nodes):
 
 
 COMPACT_INSTRUCTIONS = ATLAS_INSTRUCTIONS + """
-Prioritize one or two supported topics. Keep details, links and timeline empty
-unless essential. Return a complete JSON object within the smaller output budget."""
+Prioritize one or two supported topics. Return empty arrays for details, links and timeline where present. Return a complete JSON object within the smaller output budget."""

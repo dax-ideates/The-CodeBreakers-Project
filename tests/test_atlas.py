@@ -16,7 +16,7 @@ from src import atlas_provider, atlas_research, visualization as atlas
 from src.api import app
 from src.conversations import _atomic_write, create_conversation
 from src.ingest import create_chunks, extract_pdf, file_path
-from src.visualization_models import AtlasRequest, InitialDraft
+from src.visualization_models import AtlasRequest, BranchDraft, InitialDraft
 
 
 AGREEMENT = (
@@ -204,10 +204,10 @@ class AtlasTests(unittest.TestCase):
         self.provider.side_effect = None
         self.provider.return_value = '{"nodes":[{"id":"fabricated","description":"Invented content"}]}'
         result = self.generate()
-        self.assertEqual(422, result.status_code)
-        self.assertIn("meaningful document topics", result.json()["detail"]["action"])
+        self.assertEqual(502, result.status_code)
+        self.assertEqual("draft_schema", result.headers["X-Atlas-Error"])
         self.assertNotIn("graph", result.json())
-        self.provider.assert_called_once()
+        self.assertEqual(2, self.provider.call_count)
 
     def test_partial_card_keeps_supported_detail_and_discards_invented_deadline(self):
         def mixed(*args):
@@ -336,7 +336,9 @@ class AtlasTests(unittest.TestCase):
             endpoint = atlas_provider.atlas_settings()
             self.assertEqual(endpoint.url, str(request.url))
             self.assertEqual("Bearer mock-key", request.headers["Authorization"])
-            self.assertEqual({"type": "json_object"}, data["response_format"])
+            self.assertEqual({"type", "json_schema"}, set(data["response_format"]))
+            self.assertEqual("json_schema", data["response_format"]["type"])
+            self.assertEqual("object", data["response_format"]["json_schema"]["type"])
             self.assertNotIn("model", data)
             instructions = atlas.COMPACT_INSTRUCTIONS if data["max_tokens"] == 1500 else atlas.ATLAS_INSTRUCTIONS
             self.assertEqual(atlas_provider.serialized_size(endpoint, instructions, data["messages"][1]["content"],
@@ -364,6 +366,59 @@ class AtlasTests(unittest.TestCase):
         self.assertEqual([], self.generate().json()["attempts"])
         self.assertEqual(1, len(calls))
 
+    def test_native_overview_and_expansion_schema(self):
+        from jsonschema import Draft202012Validator
+        for contract in (InitialDraft, BranchDraft):
+            prompt = json.dumps({"passages": "[S1] " + AGREEMENT})
+            fixture = json.loads(mocked_generation(None, "", prompt, contract))
+            for compact in (False, True):
+                schema = atlas_provider.provider_schema(contract, compact)
+                Draft202012Validator.check_schema(schema)
+                if compact:
+                    for node in fixture["nodes"]:
+                        node["details"] = []
+                    if "timeline" in fixture:
+                        fixture["timeline"] = []
+                Draft202012Validator(schema).validate(fixture)
+                self.assertNotIn("$ref", json.dumps(schema))
+                self.assertEqual(set(contract.model_fields), set(schema["required"]))
+                node_fields = schema["properties"]["nodes"]["items"]["properties"]
+                self.assertIn("finance", node_fields["category"]["enum"])
+                self.assertNotIn("document", node_fields["category"]["enum"])
+                self.assertEqual({"id", "quote"}, set(node_fields["citations"]["items"]["required"]))
+
+    def test_parseable_wrong_shape_recovers_without_logging_provider_fields(self):
+        bad = ("stop", '{"private-input-key":"private-source-text","nodes":"private-value"}')
+        calls = self.mock_endpoint(iter([bad, "success"]))
+        with self.assertLogs("src.visualization", level="WARNING") as captured:
+            result = self.generate()
+        self.assertEqual(200, result.status_code, result.text)
+        self.assertEqual(["draft_schema", "verified"], [item["code"] for item in result.json()["attempts"]])
+        logs = " ".join(captured.output)
+        self.assertNotIn("private", logs)
+        self.assertIn("nodes/list_type", logs)
+        self.assertLess(len(calls[1]), len(calls[0]))
+        self.assertTrue(self.generate().json()["cached"])
+        self.assertEqual(2, len(calls))
+
+    def test_wrong_shape_at_cap_and_absent_citations_are_distinct(self):
+        with patch.dict("os.environ", {"CLEARCLAUSE_ATLAS_REQUEST_LIMIT": "1"}):
+            calls = self.mock_endpoint(iter([(200, {"success": True, "result": {"response": []}})]))
+            result = self.generate()
+            self.assertEqual("draft_schema", result.headers["X-Atlas-Error"])
+            self.assertEqual("document_budget", self.generate().headers["X-Atlas-Error"])
+            self.assertEqual(1, len(calls))
+        prompt = json.dumps({"passages": "[S1] " + AGREEMENT})
+        draft = json.loads(mocked_generation(None, "", prompt, InitialDraft))
+        for node in draft["nodes"]:
+            node["citations"] = []
+        calls = self.mock_endpoint(iter([("stop", json.dumps(draft))]))
+        doc = str(uuid4())
+        self.documents[doc] = [row(doc, AGREEMENT)]
+        result = self.generate(self.request(doc))
+        self.assertEqual("no_evidence", result.headers["X-Atlas-Error"])
+        self.assertEqual(1, len(calls))
+
     def test_wire_413_then_success_cache_and_unicode_budget(self):
         self.documents[self.doc] += [row(self.doc, "भाडे आणि देयक " * 1800, i) for i in range(2, 60)]
         requests = self.mock_endpoint(iter([(413, None), "success"]))
@@ -376,7 +431,7 @@ class AtlasTests(unittest.TestCase):
         self.assertLessEqual(len(requests[0]), atlas.request_budget())
         self.assertLess(len(requests[1]), len(requests[0]))
         self.assertLess(second["max_tokens"], first["max_tokens"])
-        self.assertEqual("json_object", second["response_format"]["type"])
+        self.assertEqual("json_schema", second["response_format"]["type"])
         selected = re.findall(r"^\[S\d+\]$", json.loads(second["messages"][1]["content"])["passages"], re.M)
         self.assertEqual(len(selected), result.json()["graph"]["coverage"]["selected_chunks"])
 
