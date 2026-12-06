@@ -6,7 +6,13 @@ ROOT = Path(__file__).resolve().parent.parent
 file_path = ROOT / "data" / "laws" / "sample.pdf"
 
 
-def extract_pdf(file_path):
+class PDFReadError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def extract_pdf(file_path, strict=False):
     file_path = Path(file_path)
 
     if not file_path.is_file():
@@ -23,10 +29,14 @@ def extract_pdf(file_path):
         with pymupdf.open(file_path) as doc:
 
             if not doc.is_pdf:
+                if strict:
+                    raise PDFReadError("pdf_invalid", "Choose a readable PDF file.")
                 print("Error: Invalid PDF")
                 return []
 
             if doc.needs_pass:
+                if strict:
+                    raise PDFReadError("pdf_locked", "Upload an unlocked copy of this PDF.")
                 print("Error: Password-protected PDF")
                 return []
 
@@ -46,6 +56,8 @@ def extract_pdf(file_path):
         print(len(pages), "pages extracted successfully")
 
     except (RuntimeError, OSError) as e:
+        if strict:
+            raise PDFReadError("pdf_read_failed", "Could not read this PDF. Export a fresh copy and try again.") from None
         print(f"Error extracting PDF: {e}")
         return []
 

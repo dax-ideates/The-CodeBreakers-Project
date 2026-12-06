@@ -15,6 +15,7 @@ const sourceModes = [
 export function Workspace() {
   const [active, setActive] = useState<(IndexedDocument & { pdfUrl: string }) | null>(null);
   const [mode, setMode] = useState<SourceMode>('pdf');
+  const [stage, setStage] = useState('Sending PDF…');
   const [url, setUrl] = useState('');
   const [draft, setDraft] = useState(false);
   const [language, setLanguage] = useState<Language>('English');
@@ -47,10 +48,11 @@ export function Workspace() {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy('upload');
+    setStage('Sending PDF…');
     setUploadError(null);
     const isLink = typeof source === 'string';
     try {
-      const indexed = isLink ? await uploadUrl(source) : await uploadPdf(source);
+      const indexed = isLink ? await uploadUrl(source) : await uploadPdf(source, setStage);
       const pdfUrl = isLink ? '' : URL.createObjectURL(new Blob([source], { type: 'application/pdf' }));
       setActive({ ...indexed, pdfUrl });
       setMessages([]);
@@ -110,7 +112,7 @@ export function Workspace() {
         ))}
       </div>
       {mode === 'pdf' ? (
-        <UploadPortal document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
+        <UploadPortal stage={stage} document={active} isUploading={busy === 'upload'} isAsking={busy === 'chat'}
           error={uploadError} onUpload={handleUpload} onDraft={setDraft} />
       ) : (
         <section id="upload" className="panel intake-panel" aria-labelledby="link-heading">

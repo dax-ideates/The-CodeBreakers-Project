@@ -46,9 +46,17 @@ def serve():
         'CLEARCLAUSE_HISTORY_DIR': directory + '/history',
         'ANONYMIZED_TELEMETRY': 'False',
     }), patch('dotenv.load_dotenv'), patch.dict(sys.modules, model_modules()):
-        from src import api
+        from src import api, ingest, store
+        read_pdf = ingest.extract_pdf
+        embed = store.generate_embeddings
+
+        def slow(operation):
+            def run(*args):
+                time.sleep(.55)
+                return operation(*args)
+            return run
         api.UPLOAD_DIR = Path(directory)
-        with patch.object(web_import, 'scrape_page', side_effect=scrape), \
+        with patch.object(ingest, "extract_pdf", slow(read_pdf)), patch.object(store, "generate_embeddings", slow(embed)), patch.object(web_import, 'scrape_page', side_effect=scrape), \
              patch.object(LLM, 'call_gemini', side_effect=answer), \
              patch.object(LLM, '_generate', side_effect=rewrite):
             uvicorn.run(api.app, host='127.0.0.1', port=8000, log_level='error')
@@ -84,6 +92,10 @@ def run():
                         raise
                     time.sleep(.25)
             expect(page.get_by_role('heading', name='Know what you’re agreeing to.')).to_be_visible()
+            assert 'rgb(131, 202, 250)' in page.evaluate('getComputedStyle(document.documentElement).backgroundImage')
+            page.get_by_role('button', name='Switch to dark theme').click()
+            assert 'rgb(21, 54, 87)' in page.evaluate('getComputedStyle(document.documentElement).backgroundImage')
+            page.get_by_role('button', name='Switch to light theme').click()
             expect(page.get_by_text('Example answer and citation')).to_be_visible()
             capture(page, 'clearclause-home.png')
             page.get_by_role('link', name='Try an example').click()
@@ -169,12 +181,17 @@ def run():
             expect(conversation).to_have_count(0)
 
             with pymupdf.open() as pdf:
-                pdf.new_page()
+                pdf.new_page().insert_text((40, 50), 'Effective May 3, 2025. Signed 2024-01-20. Amended 03/04/2024.')
                 pdf.new_page().insert_text((40, 50), 'Notice must be given within 30 days if closed.')
                 data = pdf.tobytes()
             page.locator('input[type=file]').set_input_files({'name': 'sample-notice.pdf', 'mimeType': 'application/pdf', 'buffer': data})
+            expect(page.get_by_title('Selected PDF preview')).to_be_visible()
             page.get_by_role('button', name='Upload PDF', exact=True).click()
+            expect(page.get_by_role('status')).to_contain_text('Reading pages')
+            expect(page.get_by_role('status')).to_contain_text('Building search index')
             expect(page.get_by_role('status')).to_contain_text('sample-notice.pdf')
+            expect(page.get_by_role('list', name='Chronological dates').locator('strong')).to_have_text(['2024-01-20', 'May 3, 2025'])
+            expect(page.get_by_role('list', name='Ambiguous dates')).to_contain_text('03/04/2024')
             question.fill('What is the notice deadline?')
             ask.click()
             pdf_source = page.get_by_role('link', name='sample-notice.pdf · page 2', exact=True)

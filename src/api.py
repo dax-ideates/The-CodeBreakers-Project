@@ -4,7 +4,9 @@ from typing import Optional
 from src.LLM import chat_turn
 from fastapi import UploadFile, File
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
+from src import upload_progress
+from src.ingest import PDFReadError
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.LLM import (
@@ -150,8 +152,13 @@ def upload_url(request: UrlRequest):
         raise HTTPException(500, {"code": "link_index_failed", "message": "Could not index the webpage. Try again."}) from None
 
 
+@app.get("/upload/progress/{token}")
+def upload_stage(token: UUID):
+    return {"stage": upload_progress.stage(token)}
+
+
 @app.post("/upload")
-def upload_document(file: UploadFile = File(...)):
+def upload_document(file: UploadFile = File(...), progress: Optional[UUID] = None):
 
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -175,25 +182,41 @@ def upload_document(file: UploadFile = File(...)):
 
     path = UPLOAD_DIR / f"{uuid4()}.pdf"
 
-    path.write_bytes(contents)
-
-    document_id = document_id_for_pdf(path)
+    try:
+        path.write_bytes(contents)
+        document_id = document_id_for_pdf(path)
+    except OSError:
+        raise HTTPException(500, {"code": "upload_storage", "message": "Could not save the upload. Try again."}) from None
 
     timeline = {}
+    metrics = {}
+    if progress and not upload_progress.begin(progress):
+        path.unlink(missing_ok=True)
+        raise HTTPException(429, {"code": "upload_busy", "message": "Upload capacity is busy. Try again shortly."})
     try:
-        chunk_count = index_document(path, timeline=timeline)
+        chunk_count = index_document(path, timeline=timeline, metrics=metrics,
+                                     on_build=lambda: upload_progress.stage(progress, "building"))
+    except PDFReadError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from None
     except ValueError as exc:
         if str(exc) == "The PDF contains no extractable text":
-            raise HTTPException(422, {"code": "pdf_unreadable", "message": "Could not read PDF text. Try an unlocked PDF with selectable text."}) from None
+            raise HTTPException(422, {"code": "pdf_unreadable", "message": "No selectable text was found. Upload a text-based or OCR-processed PDF."}) from None
         raise HTTPException(500, {"code": "index_failed", "message": "Could not build the search index. Retry the upload."}) from None
     except Exception:
         raise HTTPException(500, {"code": "index_failed", "message": "Could not build the search index. Retry the upload."}) from None
 
-    conversation_id = create_conversation(document_id)
+    finally:
+        upload_progress.finish(progress)
+
+    try:
+        conversation_id = create_conversation(document_id)
+    except (HistoryError, OSError):
+        raise HTTPException(500, {"code": "session_failed", "message": "Could not start a chat. Retry the upload."}) from None
 
     return {
         "filename": file.filename,
         "timeline": timeline,
+        "timings": metrics,
         "document_id": document_id,
         "conversation_id": conversation_id,
         "chunk_count": chunk_count,

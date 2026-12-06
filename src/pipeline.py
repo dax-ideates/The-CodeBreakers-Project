@@ -1,5 +1,9 @@
 """Turn orchestration for ClearClause's document-grounded backend."""
 
+from threading import Lock
+from collections import OrderedDict
+from time import perf_counter
+
 import hashlib
 import logging
 import re
@@ -60,24 +64,52 @@ def document_id_for_pdf(pdf_path) -> str:
     return str(uuid5(NAMESPACE_URL, f"clearclause:pdf:sha256:{digest}"))
 
 
-def index_document(pdf_path, *, timeline=None):
-    """Index a PDF under its document ID and return its chunk count."""
-    from .ingest import create_chunks, extract_pdf
+# Reuse only indexes completed by this process with its loaded encoder and
+# chunker. A process restart deliberately invalidates every readiness record.
+_index_locks = [Lock() for _ in range(32)]
+_ready = OrderedDict()
+_ready_lock = Lock()
 
+
+def index_document(pdf_path, *, timeline=None, metrics=None, on_build=None):
+    from .ingest import create_chunks, extract_pdf
+    from .timeline import scan_dates
+
+    started = perf_counter()
     path = _pdf_path(pdf_path)
     document_id = document_id_for_pdf(path)
-    pages = extract_pdf(path)
-    chunks = create_chunks(pages)
-    if not chunks:
-        raise ValueError("The PDF contains no extractable text")
+    with _index_locks[int(document_id[:8], 16) % len(_index_locks)]:
+        pages = extract_pdf(path, True)
+        chunks = create_chunks(pages)
+        if not chunks:
+            raise ValueError("The PDF contains no extractable text")
+        if timeline is not None:
+            timeline.update(scan_dates(pages))
+        indexed_at = perf_counter()
+        if on_build:
+            on_build()
+        from .store import collection, generate_embeddings, store_chunks
 
-    from .store import generate_embeddings, store_chunks
-
-    store_chunks(chunks, generate_embeddings(chunks), document_id=document_id)
-    if timeline is not None:
-        from .timeline import scan_dates
-        timeline.update(scan_dates(pages))
-    return len(chunks)
+        cache_key = (id(collection), document_id)
+        with _ready_lock:
+            ready = _ready.get(cache_key) is collection
+        expected = {f"{document_id}:p{chunk['page']}:c{chunk['chunk_index']}" for chunk in chunks}
+        existing = set(collection.get(where={"document_id": document_id}, include=[])["ids"])
+        reused = ready and existing == expected
+        if not reused:
+            with _ready_lock:
+                _ready.pop(cache_key, None)
+            store_chunks(chunks, generate_embeddings(chunks), document_id=document_id)
+            if obsolete := existing - expected:
+                collection.delete(ids=list(obsolete))
+            with _ready_lock:
+                _ready[cache_key] = collection
+                if len(_ready) > 512:
+                    _ready.popitem(last=False)
+        if metrics is not None:
+            metrics.update(read_ms=round((indexed_at - started) * 1000, 2),
+                           index_ms=round((perf_counter() - indexed_at) * 1000, 2), reused=reused)
+        return len(chunks)
 
 
 def _status_message(status, language):
