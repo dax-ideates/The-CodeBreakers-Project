@@ -146,3 +146,78 @@ Optional browser smoke: install Playwright and its Chromium runtime, then run
 `CHROMIUM_EXECUTABLE` to a working system Chromium binary if needed. The script
 uses temporary Chroma/history, fake models and a fake provider; its source click
 is intercepted locally so it does not fetch a target webpage.
+
+## Optional scanned PDF OCR (English v1)
+
+`extract_pdf` first uses PyMuPDF on each page. Only whitespace-only pages go
+through OpenCV grayscale/Otsu preparation and **local Tesseract**, using English
+printed text (`eng`, automatic page segmentation). No external OCR service is
+used. Hindi, handwriting, skewed/poor scans and complex layouts are not supported
+by this v1; Hindi answer generation does not imply Hindi OCR support. OCR can
+misread text: verify important clauses against the original scan.
+
+Install optional pixel dependencies in your virtual environment:
+
+~~~powershell
+python -m pip install -r requirements-ocr.txt
+# Install Tesseract with English trained data, e.g. the Windows distribution:
+winget install --id UB-Mannheim.TesseractOCR --exact --source winget
+$env:CLEARCLAUSE_TESSERACT_CMD = 'C:\Program Files\Tesseract-OCR\tesseract.exe'
+& $env:CLEARCLAUSE_TESSERACT_CMD --list-langs
+python index_documents.py path/to/scanned.pdf
+~~~
+
+Windows setup: <https://github.com/UB-Mannheim/tesseract/wiki>. Alternatively
+point `CLEARCLAUSE_TESSERACT_CMD` at an existing/portable executable. Tesseract
+must find `eng.traineddata` in its adjacent `tessdata` directory or via the
+process's `TESSDATA_PREFIX`. No `.env` is read by the extraction/OCR modules.
+Text-bearing PDFs need neither OpenCV nor Tesseract; imports are lazy.
+
+Rendering targets 200 DPI, capped at 4 million pixels and 3000 pixels per side;
+recognition has a 15-second timeout per page. There is no document-wide timeout
+or page-count limit: use a worker and an upload/page/overall deadline policy in
+FastAPI. The temporary PNG is removed after recognition; OCR text keeps the
+existing `{source, page, text}` and chunk interfaces with one-based PDF page
+numbers, including mixed PDFs. Answer, retrieval and citation interfaces remain
+unchanged. Existing stored PDFs must be reindexed to gain OCR text.
+
+A partial extraction returns readable pages and emits `SkippedPDFPagesWarning`.
+Its `skipped_pages` tuple and `reasons` dictionary identify omitted original page
+numbers with `unreadable`, `ocr_unavailable`, or `ocr_failed`. CLI warnings go to
+stderr. API callers should capture this warning (`warnings.catch_warnings`,
+`simplefilter("always")`) around indexing in their worker and expose partial
+coverage to the user. Skipped pages are not represented by invented chunks.
+
+If no page succeeds, `UnreadablePDFError` means no recognizable text,
+`OCRUnavailableError` means missing OpenCV/numpy, executable or English data,
+and `OCRProcessingError` means execution/rendering failure or timeout. Missing
+setup takes precedence when several failure types occur. `InvalidPDFError`
+covers invalid/damaged/password-protected files; missing files raise
+`FileNotFoundError`. These propagate through `index_document` before storage.
+Suggested HTTP mapping: invalid/unreadable PDF 422, OCR setup unavailable 503,
+OCR processing failure 422 (or 504 for an application-enforced deadline), missing
+file 404. No API implementation is changed here.
+
+Focused deterministic tests: `python -m unittest discover -s tests -p test_ingest_ocr.py -v`.
+Real synthetic image-only and mixed-PDF smoke test: `python tests/ocr_smoke.py`.
+The smoke exercises `index_documents.py` with real OCR and an in-memory storage
+substitute; it never loads credentials, embeddings, or an LLM. It does not verify
+live model downloads, persistent Chroma, retrieval or answer generation.
+
+Local verification on this Windows checkout used Python 3.13 at
+`C:\Users\Daksh\AppData\Local\Programs\Python\Python313\python.exe`,
+existing PyMuPDF/OpenCV/numpy, and Tesseract 5.4.0.20240606 extracted without running
+its installer. To reuse that isolated OCR setup from this worktree:
+
+~~~powershell
+$env:CLEARCLAUSE_TESSERACT_CMD = (Resolve-Path '.venv/ocr-tools/tesseract/tesseract.exe').Path
+$env:TESSDATA_PREFIX = (Resolve-Path '.venv/ocr-tools/tesseract/tessdata').Path
+python tests/ocr_smoke.py
+~~~
+
+The ignored `.venv/ocr-tools` directory contains tools only, not a Python virtual
+environment. The installer SHA256 was verified against winget package metadata:
+`c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9`.
+The full 28-test suite passed with dotenv reads disabled and providers mocked;
+the real OCR smoke also passed. Live embeddings, retrieval/answers and FastAPI
+remain for separate end-to-end testing.
